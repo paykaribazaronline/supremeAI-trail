@@ -27,6 +27,12 @@ import {
 import { TopologyNodeDrawer } from './TopologyNodeDrawer';
 import { TopologyConstellationView } from './TopologyConstellationView';
 import {
+  NodeStatusIconOverlay,
+  normalizeOverlayHealth,
+} from './graph/NodeStatusIconOverlay';
+import { NodeLogsModal, type NodeLogsModalTarget } from './graph/NodeLogsModal';
+import type { GraphNodeLogEntry } from './graph/adminGraphTypes';
+import {
   computeNeighborTopology,
   computeShortestPathBFS,
   type TopologyActionId,
@@ -543,6 +549,7 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
   const [autoProbeEnabled, setAutoProbeEnabled] = useState<boolean>(true);
   const [lastProbeTime, setLastProbeTime] = useState<number>(Date.now());
   const [simulatedFailureIds, setSimulatedFailureIds] = useState<Set<string>>(new Set());
+  const [logModalTarget, setLogModalTarget] = useState<NodeLogsModalTarget | null>(null);
   const [overviewPayload, setOverviewPayload] = useState<OverviewMeshPayload | null>(null);
   const [overviewMeta, setOverviewMeta] = useState<{
     provenance?: string;
@@ -1285,6 +1292,89 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
       payload.event.outcome === 'queued' ? 'Action queued' : 'Action recorded',
       payload.event.message
     );
+  };
+
+  // বাংলা মন্তব্য: নির্দিষ্ট টপোলজি নোডের জন্য রিয়েল প্রোব, অডিট, ইনসিডেন্ট ও মেটাডেটা থেকে লগ ইভেন্ট তৈরি করে মোডাল খোলে।
+  const openNodeLogsModal = (params: {
+    id: string;
+    title: string;
+    subtitle: string;
+    status: string;
+    statusText: string;
+    latencyMs?: number | null;
+    sha?: string | null;
+    healthMsg?: string;
+    blastRadius?: string;
+  }) => {
+    const events: GraphNodeLogEntry[] = [];
+    const h = healthMap[params.id];
+    const inc = incidentsByNode[params.id];
+    const audits = auditByNode[params.id] ?? [];
+
+    if (inc && inc.stage !== 'resolved') {
+      events.push({
+        id: `inc-${inc.id}`,
+        timestamp: new Date(inc.updatedAt).toISOString(),
+        source: 'Incident Manager',
+        level: inc.severity === 'critical' ? 'error' : 'warning',
+        message: `[${inc.stage.toUpperCase()}] ${inc.summary}`,
+      });
+    }
+
+    if (h) {
+      events.push({
+        id: `probe-${params.id}-${h.lastChecked || lastProbeTime}`,
+        timestamp: new Date(h.lastChecked || lastProbeTime).toISOString(),
+        source: 'Health Prober',
+        level: h.status === 'error' ? 'error' : h.status === 'warning' ? 'warning' : 'info',
+        message:
+          h.message ||
+          `Status: ${h.status}${typeof h.response_time_ms === 'number' ? ` (${h.response_time_ms}ms)` : ''}`,
+        detail: h.statusCode ? `HTTP ${h.statusCode}` : undefined,
+      });
+    } else if (params.healthMsg) {
+      events.push({
+        id: `overview-${params.id}-${lastProbeTime}`,
+        timestamp: new Date(lastProbeTime).toISOString(),
+        source: '/admin-api/overview',
+        level:
+          params.status === 'offline' || params.status === 'error'
+            ? 'error'
+            : params.status === 'degraded' || params.status === 'drift' || params.status === 'warning'
+              ? 'warning'
+              : 'info',
+        message: params.healthMsg,
+      });
+    }
+
+    for (const ev of audits) {
+      events.push({
+        id: ev.id,
+        timestamp: ev.createdAt,
+        source: ev.actor || 'Operator Action',
+        level: ev.outcome === 'failed' ? 'error' : ev.outcome === 'queued' ? 'warning' : 'info',
+        message: `${ev.actionId}: ${ev.message}`,
+      });
+    }
+
+    setLogModalTarget({
+      id: params.id,
+      title: params.title,
+      subtitle: params.subtitle,
+      status: params.status,
+      statusText: params.statusText,
+      latencyMs: params.latencyMs ?? h?.response_time_ms ?? null,
+      metrics: [
+        { label: 'Status', value: params.statusText },
+        ...(typeof (params.latencyMs ?? h?.response_time_ms) === 'number'
+          ? [{ label: 'Latency', value: `${params.latencyMs ?? h?.response_time_ms}ms` }]
+          : []),
+        ...(params.sha ? [{ label: 'Commit', value: params.sha }] : []),
+        ...(params.blastRadius ? [{ label: 'Impact', value: params.blastRadius }] : []),
+      ],
+      logs: events,
+      legacyTabId: 'admin-logs',
+    });
   };
 
   const handleMeshPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -2167,6 +2257,16 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                     {/* Center Status Indicator */}
                     <circle r={4.5} fill={statusMeta.color} />
 
+                    {/* Status Icon Overlay (Green=Healthy, Yellow=Warning, Red=Critical) */}
+                    <NodeStatusIconOverlay
+                      cx={-node.r * 0.72}
+                      cy={-node.r * 0.72}
+                      radius={7.5}
+                      health={normalizeOverlayHealth(node.status)}
+                      title={`${node.label} — ${statusMeta.label}`}
+                      testId={`mesh-status-overlay-${node.id}`}
+                    />
+
                     {/* Incident Count Badge on Node when active incidents > 0 */}
                     {activeInc > 0 && (
                       <g
@@ -2221,6 +2321,52 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                         .filter(Boolean)
                         .join(' · ')}
                     </text>
+
+                    {/* 'Show Logs' Button on Planetary Mesh Node Overlay */}
+                    <g
+                      transform={`translate(0, ${node.r + 44})`}
+                      data-testid={`mesh-show-logs-${node.id}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Show Logs for ${node.label}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openNodeLogsModal({
+                          id: node.id,
+                          title: node.label,
+                          subtitle: `${KIND_META[node.kind].label} · ${node.subtitle}`,
+                          status: node.status,
+                          statusText: flags?.maintenance ? 'Maint' : statusMeta.label,
+                          latencyMs: node.latencyMs,
+                          sha: node.sha,
+                          healthMsg: `Live status: ${statusMeta.label}${typeof node.latencyMs === 'number' ? ` · ${node.latencyMs}ms` : ''}${node.sha ? ` · SHA ${node.sha}` : ''}`,
+                        });
+                      }}
+                    >
+                      <title>Show latest system &amp; health events for {node.label}</title>
+                      <rect
+                        x={-34}
+                        y={-8}
+                        width={68}
+                        height={16}
+                        rx={4}
+                        fill="rgba(14, 165, 233, 0.16)"
+                        stroke="rgba(56, 189, 248, 0.55)"
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={0}
+                        y={3}
+                        textAnchor="middle"
+                        fontSize="8.5"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                        fill="#7dd3fc"
+                      >
+                        Show Logs
+                      </text>
+                    </g>
                   </g>
                 );
               })}
@@ -2358,13 +2504,14 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                     {node.icon}
                   </text>
 
-                  {/* Live Status Circle */}
-                  <circle
-                    cx={cardWidth - 14}
-                    cy="14"
-                    r="4.5"
-                    fill={color}
-                    className={isError ? 'animate-pulse' : ''}
+                  {/* Live Status Icon Overlay (Green/Yellow/Red/Slate) */}
+                  <NodeStatusIconOverlay
+                    cx={cardWidth - 13}
+                    cy={13}
+                    radius={7.5}
+                    health={normalizeOverlayHealth(status)}
+                    title={`${node.name} — ${status}`}
+                    testId={`svc-status-overlay-${node.id}`}
                   />
 
                   {/* Service Title */}
@@ -2399,10 +2546,53 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                     fontFamily="monospace"
                     fill={isError ? '#fca5a5' : '#94a3b8'}
                   >
-                    {node.codebasePath.length > 19
-                      ? node.codebasePath.slice(0, 17) + '..'
+                    {node.codebasePath.length > 13
+                      ? node.codebasePath.slice(0, 11) + '..'
                       : node.codebasePath}
                   </text>
+
+                  {/* 'Show Logs' Button on Service Card Overlay */}
+                  <g
+                    transform={`translate(${cardWidth - 52}, ${cardHeight - 18})`}
+                    data-testid={`svc-show-logs-${node.id}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Show Logs for ${node.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openNodeLogsModal({
+                        id: node.id,
+                        title: node.name,
+                        subtitle: `${node.platform} · ${node.codebasePath}`,
+                        status,
+                        statusText: status,
+                        latencyMs: h?.response_time_ms ?? null,
+                        healthMsg: h?.message || `${node.name} health: ${status}`,
+                        blastRadius: node.blastRadius,
+                      });
+                    }}
+                  >
+                    <title>Show latest system &amp; health events for {node.name}</title>
+                    <rect
+                      width={46}
+                      height={14}
+                      rx={3.5}
+                      fill="rgba(14, 165, 233, 0.16)"
+                      stroke="rgba(56, 189, 248, 0.55)"
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={23}
+                      y={9.5}
+                      textAnchor="middle"
+                      fontSize="7.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                      fill="#7dd3fc"
+                    >
+                      Show Logs
+                    </text>
+                  </g>
                 </g>
               );
             })}
@@ -2499,6 +2689,14 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
           7 Render Services + Supabase, Upstash, Kaggle, Infisical, AI Squad, Telegram & GitHub
         </span>
       </div>
+
+      {/* Node System & Health Events Modal opened from any node's 'Show Logs' button */}
+      <NodeLogsModal
+        node={logModalTarget}
+        onClose={() => setLogModalTarget(null)}
+        onRefresh={probeAllServices}
+        onOpenFullView={onNavigateTab}
+      />
 
       {/* বাংলা মন্তব্য: আগে visual-cockpit ট্যাবে থাকা VisualQueueConveyor ও ProviderRadar
           এখন এখানে মেরামত করা হয়েছে — আলাদা ট্যাবের দরকার নেই */}

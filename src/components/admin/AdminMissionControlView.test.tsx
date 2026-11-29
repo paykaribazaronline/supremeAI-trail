@@ -12,9 +12,11 @@ import { OPEN_COMMAND_PALETTE_EVENT } from '../../utils/commandPalette';
 afterEach(() => {
   cleanup();
   useAdminInspectorStore.getState().closeInspector();
+  window.history.replaceState({}, '', '/');
 });
 
 beforeEach(() => {
+  window.history.replaceState({}, '', '/');
   useAdminHealthStore.setState({
     providers: [
       {
@@ -39,43 +41,102 @@ beforeEach(() => {
         commit: null,
       },
     ],
+    connections: [
+      { id: 'supabase', label: 'Supabase', status: 'connected', detail: 'OK' },
+      { id: 'infisical', label: 'Infisical', status: 'connected', detail: 'OK' },
+    ],
     lastRefreshedAt: Date.now(),
     isRefreshing: false,
     // never hit the network from tests
     refreshAll: vi.fn().mockResolvedValue(undefined),
   });
-  useAdminStore.setState({ mcpServices: [], customers: [], queueJobs: [], swarmWorkers: [] });
+  useAdminStore.setState({
+    mcpServices: [],
+    customers: [],
+    queueJobs: [],
+    swarmWorkers: [],
+    gatewayRoutes: [],
+    securityEvents: [],
+    blockedIps: [],
+    auditRecords: [],
+    schemaTables: [],
+    fetchGroupCollections: vi.fn().mockResolvedValue(undefined),
+  });
   usePlatformStore.setState((s) => ({ config: { ...s.config, maintenanceMode: false } }));
 });
 
-describe('AdminMissionControlView (Level 0 Single-Screen Cockpit)', () => {
-  it('renders single Project Telemetry Atlas, critical status, Attention Strip, and 4 clickable Primary Group cards', () => {
+describe('AdminMissionControlView (Single-Tab 4-Level Hierarchical Swimlane Graph)', () => {
+  it('renders Level-1 8 master group nodes, multi-color edge legend, minimap, and RED broken connection diagnostics', () => {
     const onNavigate = vi.fn();
     render(<AdminMissionControlView onNavigateTab={onNavigate} />);
 
-    expect(screen.getByTestId('project-telemetry-atlas')).toBeTruthy();
+    expect(screen.getByTestId('swimlane-graph-canvas')).toBeTruthy();
+    expect(screen.getByTestId('graph-edge-legend')).toBeTruthy();
+    expect(screen.getByTestId('graph-minimap')).toBeTruthy();
+    expect(screen.getByTestId('graph-level-badge').textContent).toBe('L1/3');
     expect(screen.getByTestId('admin-overall-status').getAttribute('data-status')).toBe('critical');
-    expect(screen.getByTestId('overview-group-card-ai').getAttribute('data-status')).toBe('critical');
 
-    // Attention Strip: direct fix navigation
+    // All 8 Level-1 summary group nodes exist
+    expect(screen.getByTestId('graph-node-grp-clients')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-users')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-edge-ci')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-security')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-control-runtime')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-agents-queue')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-grp-ai-vault').getAttribute('data-node-status')).toBe('error');
+    expect(screen.getByTestId('graph-node-grp-data-ops')).toBeTruthy();
+
+    // Failing OpenAI provider automatically turns Control -> AI connection RED
+    const aiEdge = screen.getByTestId('graph-edge-l1-control-ai');
+    expect(aiEdge.getAttribute('data-edge-health')).toBe('error');
+
+    // Clicking the Red Links pill opens the Inspector on that broken edge
+    fireEvent.click(screen.getByTestId('broken-edges-pill'));
+    const inspector = screen.getByTestId('graph-leaf-inspector');
+    expect(within(inspector).getByText(/Connection Problem Detected/i)).toBeTruthy();
+    expect(within(inspector).getByText(/OpenAI/i)).toBeTruthy();
+
+    // Attention strip still exposes direct Fix action
     const list = screen.getByTestId('admin-issue-list');
     const row = within(list).getByText('OpenAI key is failing').closest('li')!;
     fireEvent.click(within(row).getByRole('button', { name: /fix key/i }));
     expect(onNavigate).toHaveBeenCalledWith('provider-keys');
+  });
 
-    // Clicking an issue title opens the slide-out Inspector Drawer
-    fireEvent.click(within(row).getByText('OpenAI key is failing'));
-    expect(useAdminInspectorStore.getState().entity?.title).toBe('OpenAI key is failing');
+  it('drills smoothly from L1 → L2 → L3 → Leaf Inspector (Details, Logs & Admin Actions) and navigates back via breadcrumbs', () => {
+    const onNavigate = vi.fn();
+    render(<AdminMissionControlView onNavigateTab={onNavigate} />);
 
-    // Level 0 → Level 1 Full-Page Group Hub navigation
-    fireEvent.click(screen.getByTestId('overview-group-card-users'));
-    expect(onNavigate).toHaveBeenCalledWith('admin-group-users');
+    // 1. Click Level-1 node → transitions in-place to Level 2
+    fireEvent.click(screen.getByTestId('graph-node-grp-ai-vault'));
+    expect(screen.getByTestId('graph-level-badge').textContent).toBe('L2/3');
+    expect(screen.getByTestId('graph-node-l2-provider-keys')).toBeTruthy();
+    expect(screen.getByTestId('graph-node-l2-llm-routing')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('overview-group-card-monitor'));
-    expect(onNavigate).toHaveBeenCalledWith('admin-group-monitor');
+    // 2. Click Level-2 sub-group → transitions in-place to Level 3 entities
+    fireEvent.click(screen.getByTestId('graph-node-l2-provider-keys'));
+    expect(screen.getByTestId('graph-level-badge').textContent).toBe('L3/3');
+    const leafNode = screen.getByTestId('graph-node-leaf-prov-openai');
+    expect(leafNode.getAttribute('data-node-status')).toBe('error');
 
-    fireEvent.click(screen.getByTestId('overview-group-card-govern'));
-    expect(onNavigate).toHaveBeenCalledWith('admin-group-govern');
+    // 3. Click Leaf entity → opens full Details / Logs / Actions Inspector
+    fireEvent.click(leafNode);
+    const inspector = screen.getByTestId('graph-leaf-inspector');
+    expect(within(inspector).getByText('OpenAI')).toBeTruthy();
+
+    // Switch to Logs tab
+    fireEvent.click(screen.getByTestId('inspector-tab-logs'));
+    expect(screen.getByTestId('inspector-tab-logs')).toBeTruthy();
+
+    // Switch to Actions tab and test Open Full View escape hatch
+    fireEvent.click(screen.getByTestId('inspector-tab-actions'));
+    fireEvent.click(screen.getByTestId('inspector-open-full-view'));
+    expect(onNavigate).toHaveBeenCalledWith('provider-keys');
+
+    // 4. Click root breadcrumb to return straight to Level 1
+    fireEvent.click(screen.getByTestId('breadcrumb-root'));
+    expect(screen.getByTestId('graph-level-badge').textContent).toBe('L1/3');
+    expect(screen.getByTestId('graph-node-grp-clients')).toBeTruthy();
   });
 
   it('renders unified 52px header with 4-group switcher, slim Level-2 sibling tabs, and global Ctrl+K trigger', () => {
@@ -105,26 +166,85 @@ describe('AdminMissionControlView (Level 0 Single-Screen Cockpit)', () => {
     window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, paletteSpy);
   });
 
-  it('navigates to respective Level-2 views when clicking the bottom telemetry tiles', () => {
+  it('renders color-coded NodeStatusIconOverlay on topology nodes and supports Health Status filtering, Path Tracer, All Modules, Quick Ops, and Blast Radius highlight', () => {
     const onNavigate = vi.fn();
     render(<AdminMissionControlView onNavigateTab={onNavigate} />);
 
-    expect(screen.getByTestId('mission-control-recharts-grid')).toBeTruthy();
+    // 1. Verify NodeStatusIconOverlay reflects live health states (critical red vs healthy green)
+    const aiOverlay = screen.getByTestId('node-status-overlay-grp-ai-vault');
+    expect(aiOverlay.getAttribute('data-status-icon')).toBe('critical');
+    const clientsOverlay = screen.getByTestId('node-status-overlay-grp-clients');
+    expect(clientsOverlay.getAttribute('data-status-icon')).toBe('healthy');
 
-    fireEvent.click(screen.getByTestId('kpi-card-dau'));
-    expect(onNavigate).toHaveBeenCalledWith('customers');
+    // 2. Verify Health Status Filter bar filters down to critical nodes and resets cleanly
+    expect(screen.getByTestId('graph-kpi-ribbon')).toBeTruthy();
+    expect(screen.getByTestId('graph-status-filter-bar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('status-filter-error'));
+    expect(screen.getByTestId('graph-node-grp-ai-vault')).toBeTruthy();
+    expect(screen.queryByTestId('graph-node-grp-clients')).toBeNull();
+    fireEvent.click(screen.getByTestId('status-filter-all'));
+    expect(screen.getByTestId('graph-node-grp-clients')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('kpi-card-api-requests'));
-    expect(onNavigate).toHaveBeenCalledWith('llm-gateway');
+    // 3. Verify Shortest-Path Tracer computes route and displays highlight banner with hop count
+    fireEvent.click(screen.getByTestId('open-path-tracer-btn'));
+    expect(screen.getByTestId('path-tracer-panel')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('path-start-select'), { target: { value: 'grp-clients' } });
+    fireEvent.change(screen.getByTestId('path-end-select'), { target: { value: 'grp-ai-vault' } });
+    const highlightBanner = screen.getByTestId('graph-highlight-banner');
+    expect(highlightBanner.textContent).toMatch(/Path:/i);
+    expect(highlightBanner.textContent).toMatch(/hop/i);
 
-    fireEvent.click(screen.getByTestId('kpi-card-swarm-activity'));
-    expect(onNavigate).toHaveBeenCalledWith('agent-swarm');
+    // 4. Verify All Modules (26) directory and Quick Ops popovers open cleanly
+    fireEvent.click(screen.getByTestId('open-all-modules-btn'));
+    expect(screen.getByTestId('all-modules-panel')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('open-quick-ops-btn'));
+    expect(screen.getByTestId('quick-ops-panel')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('kpi-card-incidents'));
-    expect(onNavigate).toHaveBeenCalledWith('incidents');
+    // 5. Verify Canvas edge label toggle & expand toggle
+    fireEvent.click(screen.getByTestId('toggle-edge-labels-btn'));
+    fireEvent.click(screen.getByTestId('toggle-canvas-expand-btn'));
+    expect(screen.getByTestId('toggle-canvas-expand-btn').getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.click(screen.getByTestId('open-topology-graph-btn'));
-    expect(onNavigate).toHaveBeenCalledWith('architecture-map');
+    // 6. Verify Blast Radius highlight action from GraphLeafInspector (via right-click quick-inspect)
+    fireEvent.contextMenu(screen.getByTestId('graph-node-grp-control-runtime'));
+    const blastBtn = screen.getByTestId('inspector-blast-radius-btn');
+    fireEvent.click(blastBtn);
+    expect(screen.getByTestId('graph-highlight-banner').textContent).toMatch(/Blast Radius/i);
+  });
+
+  it('renders Central Radial Hub Overview with Groups + Sub-Groups, supports direct 1-click Sub-Group jump, layout switching, and opens Node Logs Modal from the node overlay Show Logs button', () => {
+    const onNavigate = vi.fn();
+    render(<AdminMissionControlView onNavigateTab={onNavigate} />);
+
+    // 1. Default Overview layout is Central Radial Hub with central core + outer sub-groups
+    expect(screen.getByTestId('swimlane-graph-canvas').getAttribute('data-layout-mode')).toBe('radial');
+    expect(screen.getByTestId('radial-central-hub')).toBeTruthy();
+    expect(screen.getByTestId('radial-subgroup-l2-provider-keys')).toBeTruthy();
+
+    // 2. Clicking 'Show Logs' directly on a topology node overlay opens NodeLogsModal for that node
+    fireEvent.click(screen.getByTestId('node-show-logs-grp-ai-vault'));
+    const modal = screen.getByTestId('node-logs-modal');
+    expect(within(modal).getByText(/AI Providers & Vault/i)).toBeTruthy();
+    expect(within(modal).getByTestId('node-logs-list')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('node-logs-modal-close'));
+    expect(screen.queryByTestId('node-logs-modal')).toBeNull();
+
+    // 3. Direct 1-click jump from Overview Sub-Group goes straight to Level 3 entities
+    fireEvent.click(screen.getByTestId('radial-subgroup-l2-provider-keys'));
+    expect(screen.getByTestId('graph-level-badge').textContent).toBe('L3/3');
+    expect(screen.getByTestId('graph-node-leaf-prov-openai')).toBeTruthy();
+
+    // 4. 'Show Logs' also works on Swimlane Level-3 leaf nodes
+    fireEvent.click(screen.getByTestId('node-show-logs-leaf-prov-openai'));
+    expect(
+      within(screen.getByTestId('node-logs-modal')).getByRole('heading', { name: /OpenAI/i })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('node-logs-modal-close'));
+
+    // 5. Return to Overview and switch cleanly to Swimlane layout
+    fireEvent.click(screen.getByTestId('breadcrumb-root'));
+    fireEvent.click(screen.getByTestId('layout-mode-swimlane'));
+    expect(screen.getByTestId('layout-mode-swimlane').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('formats relative time', () => {
@@ -135,3 +255,5 @@ describe('AdminMissionControlView (Level 0 Single-Screen Cockpit)', () => {
     expect(formatRelativeTime(now - 3 * 3600_000, now)).toBe('3h ago');
   });
 });
+
+
