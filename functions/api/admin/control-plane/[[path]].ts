@@ -6,8 +6,11 @@ import {
   resolveMcpRpcUrl,
   resolveMcpTowerOrigin,
   fetchWithTimeout,
+  safeEdgeFetch,
   callMcpTowerRpc,
   authorizeAdminRequest,
+  timingSafeEqualStrings,
+  verifyEdgeTotpTokenDetailed,
 } from '../../../_lib/edgeHelpers';
 import {
   transformMcpToolsList,
@@ -26,6 +29,16 @@ import {
   fetchPlatformDeployments,
 } from '../../../_lib/githubPullActions';
 import { withAdminAudit, type AdminAuditContext } from '../../../_lib/adminAudit';
+import {
+  ADMIN_STEP_UP_HEADER,
+  mintStepUpToken,
+  resolveStepUpSecret,
+  verifyStepUpToken,
+} from '../../../../src/shared/adminStepUp';
+import {
+  getTopologyActionDef,
+  isValidTopologyAction,
+} from '../../../../src/shared/topologyActions';
 
 async function fetchGithubHead(
   env?: Record<string, string | undefined>,
@@ -219,6 +232,285 @@ async function handleControlPlaneRequest(
   const upstreamOrigin = resolveUpstreamOrigin(env);
   const mcpEndpoint = resolveMcpRpcUrl(env);
 
+  if (sub === 'step-up/verify' && request.method === 'POST') {
+    // বাংলা মন্তব্য: সার্ভার-সাইড TOTP বা ADMIN_PASSKEY যাচাই করে স্বল্পমেয়াদী HMAC স্টেপ-আপ টোকেন ইস্যু করে।
+    const body = (await request.json().catch(() => ({}))) as {
+      method?: string;
+      code?: string;
+    };
+    const method = body.method === 'totp' ? 'totp' : body.method === 'passkey' ? 'passkey' : null;
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!method || !code) {
+      return jsonEdgeResponse(
+        { error: 'Verification method (totp or passkey) and code are required.' },
+        400,
+        request,
+        undefined,
+        env
+      );
+    }
+
+    const actor = auth.actor || 'admin';
+    if (method === 'totp') {
+      const totpSecret = (env?.ADMIN_TOTP_SECRET || env?.SUPREMEAI_ADMIN_TOTP_SECRET || '').trim();
+      if (!totpSecret) {
+        return jsonEdgeResponse(
+          {
+            error:
+              'Admin TOTP secret is not configured on this runtime. Use Passkey verification or configure ADMIN_TOTP_SECRET.',
+          },
+          400,
+          request,
+          undefined,
+          env
+        );
+      }
+      const verified = await verifyEdgeTotpTokenDetailed(totpSecret, code, 1, {
+        replayKey: `edge-stepup:${actor}`,
+      });
+      if (!verified.valid) {
+        return jsonEdgeResponse(
+          {
+            error:
+              verified.reason === 'replayed_step'
+                ? 'That 6-digit TOTP code was already used. Wait for the next 30-second window.'
+                : 'Invalid 6-digit TOTP verification code.',
+          },
+          403,
+          request,
+          undefined,
+          env
+        );
+      }
+    } else {
+      const configuredPasskeys = [
+        env?.ADMIN_PASSKEY,
+        env?.ADMIN_KEY,
+        env?.SUPREMEAI_ADMIN_KEY,
+        env?.SUPERADMIN_KEY,
+        env?.MCP_ADMIN_KEY,
+      ]
+        .filter(Boolean)
+        .map((k) => String(k).trim())
+        .filter(Boolean);
+
+      if (configuredPasskeys.length === 0) {
+        return jsonEdgeResponse(
+          { error: 'No admin passkey is configured on this runtime.' },
+          503,
+          request,
+          undefined,
+          env
+        );
+      }
+      const matched = configuredPasskeys.some((candidate) =>
+        timingSafeEqualStrings(code, candidate)
+      );
+      if (!matched) {
+        return jsonEdgeResponse(
+          { error: 'Invalid admin passkey.' },
+          403,
+          request,
+          undefined,
+          env
+        );
+      }
+    }
+
+    const session = await mintStepUpToken({
+      actor,
+      method,
+      secret: resolveStepUpSecret(env),
+    });
+    return jsonEdgeResponse({ success: true, session }, 200, request, undefined, env);
+  }
+
+  if (sub === 'topology-action' && request.method === 'POST') {
+    // বাংলা মন্তব্য: টপোলজি ড্রয়ার থেকে আসা অপারেটর অ্যাকশন ঝুঁকি অনুযায়ী যাচাই (step-up + reason) ও অডিট করে।
+    const body = (await request.json().catch(() => ({}))) as {
+      nodeId?: string;
+      nodeLabel?: string;
+      actionId?: string;
+      reason?: string;
+      targetUrl?: string;
+      stepUpToken?: string;
+    };
+    const nodeId = typeof body.nodeId === 'string' ? body.nodeId.trim() : '';
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(nodeId)) {
+      return jsonEdgeResponse({ error: 'Valid nodeId is required.' }, 400, request, undefined, env);
+    }
+    if (!isValidTopologyAction(body.actionId)) {
+      return jsonEdgeResponse({ error: 'Unsupported topology actionId.' }, 400, request, undefined, env);
+    }
+
+    const def = getTopologyActionDef(body.actionId);
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 400) : '';
+    if (def.requiresReason && reason.length < 4) {
+      return jsonEdgeResponse(
+        { error: 'Operator reason (at least 4 characters) is required for this action.' },
+        400,
+        request,
+        undefined,
+        env
+      );
+    }
+
+    const actor = auth.actor || 'admin';
+    if (def.requiresStepUp) {
+      const providedToken =
+        request.headers.get(ADMIN_STEP_UP_HEADER) ||
+        (typeof body.stepUpToken === 'string' ? body.stepUpToken : '');
+      const verified = await verifyStepUpToken(providedToken, {
+        secret: resolveStepUpSecret(env),
+        expectedActor: actor,
+      });
+      if (!verified.valid) {
+        return jsonEdgeResponse(
+          {
+            error:
+              verified.reason === 'expired'
+                ? 'Step-up verification expired. Please re-verify with TOTP or Admin Passkey.'
+                : 'Step-up verification is required for medium and high risk actions.',
+            requiresStepUp: true,
+            reason: verified.reason,
+          },
+          403,
+          request,
+          undefined,
+          env
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const eventId = `topo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nodeLabel = (typeof body.nodeLabel === 'string' && body.nodeLabel.trim()) || nodeId;
+
+    if (def.id === 'probe') {
+      const mcpOrigin = resolveMcpTowerOrigin(env);
+      const probeTargetByNode: Record<string, string> = {
+        'tower-mcp': `${mcpOrigin}/health`,
+        'svc-api': `${upstreamOrigin}/health`,
+        'svc-primary': `${upstreamOrigin}/health`,
+        'fe-studio': `${incomingUrl.origin}/api/health`,
+        'prov-cloudflare': `${incomingUrl.origin}/api/health`,
+      };
+      const candidateUrl =
+        probeTargetByNode[nodeId] ||
+        (typeof body.targetUrl === 'string' && body.targetUrl.startsWith('https://')
+          ? body.targetUrl.trim()
+          : `${upstreamOrigin}/health`);
+
+      const started = Date.now();
+      try {
+        const probeRes = await safeEdgeFetch(candidateUrl, { method: 'GET' }, 5000, 2);
+        const latencyMs = Date.now() - started;
+        const probeStatus: 'healthy' | 'degraded' | 'offline' = probeRes.ok
+          ? latencyMs > 2500
+            ? 'degraded'
+            : 'healthy'
+          : probeRes.status >= 500
+            ? 'offline'
+            : 'degraded';
+        const message = `Live probe returned HTTP ${probeRes.status} in ${latencyMs}ms.`;
+        return jsonEdgeResponse(
+          {
+            success: true,
+            outcome: 'executed',
+            mode: 'execute',
+            nodeId,
+            actionId: def.id,
+            message,
+            latencyMs,
+            httpStatus: probeRes.status,
+            probeStatus,
+            event: {
+              id: eventId,
+              nodeId,
+              actionId: def.id,
+              risk: def.risk,
+              outcome: 'executed',
+              actor,
+              reason: reason || undefined,
+              message,
+              latencyMs,
+              createdAt: nowIso,
+            },
+          },
+          200,
+          request,
+          undefined,
+          env
+        );
+      } catch (err: unknown) {
+        const latencyMs = Date.now() - started;
+        const message =
+          err instanceof Error ? `Probe failed: ${err.message}` : 'Probe unreachable.';
+        return jsonEdgeResponse(
+          {
+            success: false,
+            outcome: 'failed',
+            mode: 'execute',
+            nodeId,
+            actionId: def.id,
+            message,
+            latencyMs,
+            httpStatus: 0,
+            probeStatus: 'offline',
+            event: {
+              id: eventId,
+              nodeId,
+              actionId: def.id,
+              risk: def.risk,
+              outcome: 'failed',
+              actor,
+              reason: reason || undefined,
+              message,
+              latencyMs,
+              createdAt: nowIso,
+            },
+          },
+          200,
+          request,
+          undefined,
+          env
+        );
+      }
+    }
+
+    const isQueued = def.mode === 'queue';
+    const outcome = isQueued ? 'queued' : 'executed';
+    const message = isQueued
+      ? `${def.label} queued for ${nodeLabel} (audited; not executed automatically against live infrastructure).`
+      : `${def.label} recorded for ${nodeLabel}.`;
+
+    return jsonEdgeResponse(
+      {
+        success: true,
+        outcome,
+        mode: def.mode,
+        nodeId,
+        actionId: def.id,
+        message,
+        event: {
+          id: eventId,
+          nodeId,
+          actionId: def.id,
+          risk: def.risk,
+          outcome,
+          actor,
+          reason: reason || undefined,
+          message,
+          createdAt: nowIso,
+        },
+      },
+      200,
+      request,
+      undefined,
+      env
+    );
+  }
+
   if (sub === 'safety-mode') {
     if (request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { safetyMode?: string };
@@ -333,10 +625,37 @@ async function handleControlPlaneRequest(
     const body = (await request.json().catch(() => ({}))) as {
       toolName?: string;
       arguments?: Record<string, unknown>;
+      dryRun?: boolean;
+      stepUpToken?: string;
     };
     const toolName = String(body.toolName || '').trim();
     if (!toolName) {
       return jsonEdgeResponse({ error: 'toolName is required.' }, 400, request);
+    }
+    // বাংলা মন্তব্য: স্টেপ-আপ টোকেন পাঠানো হলে অবশ্যই ক্রিপ্টোগ্রাফিকভাবে যাচাই করা হয়।
+    const providedStepUp =
+      request.headers.get(ADMIN_STEP_UP_HEADER) ||
+      (typeof body.stepUpToken === 'string' ? body.stepUpToken : '');
+    if (providedStepUp && !body.dryRun) {
+      const verified = await verifyStepUpToken(providedStepUp, {
+        secret: resolveStepUpSecret(env),
+        expectedActor: auth.actor || 'admin',
+      });
+      if (!verified.valid) {
+        return jsonEdgeResponse(
+          {
+            error:
+              verified.reason === 'expired'
+                ? 'Step-up verification expired. Please re-verify before live execution.'
+                : 'Invalid step-up verification token.',
+            requiresStepUp: true,
+          },
+          403,
+          request,
+          undefined,
+          env
+        );
+      }
     }
     const started = Date.now();
     try {

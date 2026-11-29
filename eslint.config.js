@@ -22,6 +22,7 @@ export default tseslint.config(
       'coverage/**',
       'packages/*/node_modules/**',
       'packages/vscode-extension/out/**',
+      'public/assets/aistudio/**',
     ],
   },
 

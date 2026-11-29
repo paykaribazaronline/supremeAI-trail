@@ -1,5 +1,5 @@
-// বাংলা মন্তব্য: File 2 (build-interactive-admin-graphs_(1)) থেকে সংগৃহীত প্ল্যানেটারি অরবিটাল লেআউট ইঞ্জিন
-// এবং File 1-এর টেলিমেট্রি মেট্রিক্স (latency, buildMinutes, quota) একত্রিত করে পিওর টাইপস্ক্রিপ্ট মডিউল।
+// বাংলা মন্তব্য: প্ল্যানেটারি অরবিটাল লেআউট ইঞ্জিন — সমস্ত হার্ডকোডেড ভুয়া SHA ও স্ট্যাটিক কোটা
+// বাদ দিয়ে /admin-api/overview ও লাইভ প্রোব থেকে সৎভাবে নোড স্ট্যাটাস ও ড্রিফ্ট গণনা করা হয়।
 
 export type MeshNodeKind =
   | 'tower'
@@ -9,7 +9,7 @@ export type MeshNodeKind =
   | 'service'
   | 'agent';
 
-export type MeshNodeStatus = 'healthy' | 'degraded' | 'drift' | 'offline';
+export type MeshNodeStatus = 'healthy' | 'degraded' | 'drift' | 'offline' | 'unknown';
 
 export interface MeshNode {
   id: string;
@@ -93,14 +93,14 @@ export const KIND_META: Record<
     ring: 345,
     accent: '#60a5fa',
     radius: 20,
-    description: 'Live Render backend fleet & worker nodes.',
+    description: 'Live backend fleet & worker nodes.',
   },
   agent: {
     label: 'AI / Agent',
     ring: 395,
     accent: '#f472b6',
     radius: 17,
-    description: 'Autonomous CI guards and tiny-brain routers.',
+    description: 'Autonomous CI guards and notification bots.',
   },
 };
 
@@ -128,6 +128,12 @@ export const STATUS_META: Record<
   },
   offline: {
     label: 'Offline',
+    color: '#f87171',
+    bg: 'rgba(248,113,113,0.14)',
+    border: 'rgba(248,113,113,0.5)',
+  },
+  unknown: {
+    label: 'Unverified',
     color: '#94a3b8',
     bg: 'rgba(148,163,184,0.12)',
     border: 'rgba(148,163,184,0.35)',
@@ -136,109 +142,108 @@ export const STATUS_META: Record<
 
 export const EDGE_COLORS: Record<MeshEdge['kind'], string> = {
   control: 'rgba(56,189,248,0.42)',
-  runtime: 'rgba(96,165,250,0.36)',
-  data: 'rgba(167,139,250,0.38)',
-  deploy: 'rgba(251,191,36,0.35)',
+  runtime: 'rgba(96,165,250,0.38)',
+  data: 'rgba(167,139,250,0.40)',
+  deploy: 'rgba(251,191,36,0.38)',
 };
 
-// বাংলা মন্তব্য: সুপ্রিমএআই ফেডারেশনের লাইভ নোড ও এজের ক্যানোনিকাল গ্রাফ ডেটা
+// বাংলা মন্তব্য: সুপ্রিমএআই ফেডারেশনের ক্যানোনিকাল টপোলজি (কোনো হার্ডকোডেড SHA বা ভুয়া হেলথ ডিফল্ট নেই)।
 export const SUPREMEAI_MESH_NODES: MeshNode[] = [
   {
     id: 'tower-mcp',
     kind: 'tower',
     label: 'MCP Control Tower',
-    subtitle: 'v2.5 · Control Plane',
-    status: 'healthy',
+    subtitle: 'Control Plane · JSON-RPC',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-mcp-tower-live.onrender.com/mcp',
-    latencyMs: 142,
-    sha: '98d8cd8',
-    metadata: { tools: 135, region: 'Singapore', role: 'Central Orchestrator' },
+    metadata: { region: 'Singapore', role: 'Central Orchestrator' },
   },
   // Providers (Ring 1)
   {
     id: 'prov-cloudflare',
     kind: 'provider',
     label: 'Cloudflare Edge',
-    subtitle: 'Pages + Workers',
-    status: 'healthy',
-    latencyMs: 38,
-    metadata: { accounts: 5, workerStatus: 200, cdn: 'Global' },
+    subtitle: 'Pages + Functions',
+    status: 'unknown',
+    provider: 'Cloudflare',
+    metadata: { cdn: 'Global Edge' },
   },
   {
     id: 'prov-supabase',
     kind: 'provider',
     label: 'Supabase Postgres',
-    subtitle: '154 tables · Auth',
-    status: 'healthy',
-    latencyMs: 64,
-    metadata: { projectRef: 'xtvkltzmberxekoamala', tables: 154 },
+    subtitle: 'Auth + Relational DB',
+    status: 'unknown',
+    provider: 'Supabase',
+    metadata: { engine: 'PostgreSQL + Auth' },
   },
   {
     id: 'prov-redis',
     kind: 'provider',
     label: 'Upstash Redis',
-    subtitle: '5-acct chain (secondary)',
-    status: 'healthy',
-    latencyMs: 29,
-    metadata: { activeSlot: 'secondary', quotaUsedPct: 75, failover: true },
+    subtitle: 'Cache + Rate Limit',
+    status: 'unknown',
+    provider: 'Upstash',
+    metadata: { role: 'Failover Cache' },
   },
   {
     id: 'prov-infisical',
     kind: 'provider',
     label: 'Infisical Secrets',
-    subtitle: '4/4 core secrets',
-    status: 'healthy',
-    latencyMs: 51,
-    metadata: { machineIdentity: true, verified: '4/4' },
+    subtitle: 'Secrets Manager',
+    status: 'unknown',
+    provider: 'Infisical',
+    metadata: { role: 'Secrets Sync' },
   },
   {
     id: 'prov-render',
     kind: 'provider',
     label: 'Render Fleet',
-    subtitle: '6 services · 177/500m',
-    status: 'degraded',
-    latencyMs: 180,
-    metadata: { buildMinutesUsed: 177.2, buildMinutesLimit: 500, plan: 'free' },
+    subtitle: 'Backend Runtime Pool',
+    status: 'unknown',
+    provider: 'Render',
+    metadata: { role: 'Service Host' },
   },
   // Repos & Frontends (Ring 2)
   {
     id: 'repo-core',
     kind: 'repo',
     label: 'supremeai (Core)',
-    subtitle: 'main · b5ebd12',
-    status: 'healthy',
+    subtitle: 'main · awaiting commit',
+    status: 'unknown',
+    provider: 'GitHub',
     url: 'https://github.com/Supremeai-bd/supremeai',
-    sha: 'b5ebd12',
-    metadata: { modules: 2197, reachable: 1668, ciStatus: 'passing' },
+    metadata: { branch: 'main', visibility: 'private' },
   },
   {
     id: 'repo-public',
     kind: 'repo',
     label: 'supremeai-public',
-    subtitle: 'main · 62611a9',
-    status: 'healthy',
+    subtitle: 'main · awaiting commit',
+    status: 'unknown',
+    provider: 'GitHub',
     url: 'https://github.com/Supremeai-bd/supremeai-public',
-    sha: '62611a9',
-    metadata: { framework: 'React 19 + Vite', guardrails: '4/4 passing' },
+    metadata: { branch: 'main', framework: 'React 19 + Vite' },
   },
   {
     id: 'fe-studio',
     kind: 'frontend',
     label: 'Studio Web',
     subtitle: 'supremeai-studio.pages.dev',
-    status: 'healthy',
+    status: 'unknown',
+    provider: 'Cloudflare',
     url: 'https://supremeai-studio.pages.dev',
-    latencyMs: 44,
-    metadata: { modelsCount: 7, cspHardened: true },
+    metadata: { runtime: 'Cloudflare Pages' },
   },
   {
     id: 'fe-desktop',
     kind: 'frontend',
     label: 'Desktop + Android',
-    subtitle: 'Tauri v2 · Win / APK',
-    status: 'healthy',
-    metadata: { version: '2.5.0', targets: 'Windows, Android' },
+    subtitle: 'Tauri v2 · Client Surface',
+    status: 'unknown',
+    provider: 'Tauri',
+    metadata: { targets: 'Windows, Android', telemetry: 'Client-side only' },
   },
   // Runtime Services (Ring 3)
   {
@@ -246,60 +251,50 @@ export const SUPREMEAI_MESH_NODES: MeshNode[] = [
     kind: 'service',
     label: 'Primary Core Node',
     subtitle: 'core/main.py',
-    status: 'drift',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-primary-node-5xso.onrender.com',
-    latencyMs: 215,
-    sha: '68a1287',
-    metadata: { intendedSha: 'b5ebd12', deployedSha: '68a1287', region: 'Singapore' },
+    metadata: { region: 'Singapore', role: 'decision-core' },
   },
   {
     id: 'svc-api',
     kind: 'service',
     label: 'Gateway API Shield',
     subtitle: 'gateway/service/app.py',
-    status: 'drift',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-api-ulw0.onrender.com',
-    latencyMs: 168,
-    sha: '68a1287',
-    metadata: { corsHardened: true, intendedSha: 'b5ebd12' },
+    metadata: { corsHardened: true, role: 'api-gateway' },
   },
   {
     id: 'svc-worker',
     kind: 'service',
     label: 'Async Worker Node',
     subtitle: 'Background jobs',
-    status: 'drift',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-worker-node.onrender.com',
-    latencyMs: 192,
-    sha: '68a1287',
-    metadata: { role: 'async-worker', intendedSha: 'b5ebd12' },
+    metadata: { role: 'async-worker' },
   },
   {
     id: 'svc-scraper',
     kind: 'service',
     label: 'Scraper Node',
     subtitle: 'Browser / Extraction',
-    status: 'drift',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-scraper-node.onrender.com',
-    latencyMs: 240,
-    sha: '68a1287',
-    metadata: { role: 'browser-scraper', intendedSha: 'b5ebd12' },
+    metadata: { role: 'browser-scraper' },
   },
   {
     id: 'svc-brain',
     kind: 'service',
     label: 'Tiny AI Brain',
     subtitle: 'Fast Router & Guard',
-    status: 'drift',
+    status: 'unknown',
     provider: 'Render',
     url: 'https://supremeai-tiny-brain.onrender.com',
-    latencyMs: 134,
-    sha: '68a1287',
-    metadata: { role: 'micro-ai-brain', intendedSha: 'b5ebd12' },
+    metadata: { role: 'micro-ai-brain' },
   },
   // Agents (Ring 4)
   {
@@ -307,41 +302,41 @@ export const SUPREMEAI_MESH_NODES: MeshNode[] = [
     kind: 'agent',
     label: 'PR Landing Guard',
     subtitle: 'Unified CI Gate',
-    status: 'healthy',
-    latencyMs: 88,
-    metadata: { workflow: 'unified-pipeline.yml', status: 'green' },
+    status: 'unknown',
+    provider: 'GitHub',
+    metadata: { workflow: 'unified-pipeline.yml' },
   },
   {
     id: 'agent-telegram',
     kind: 'agent',
     label: 'Telegram Alert Bot',
-    subtitle: 'Quota & Drift Alerts',
-    status: 'healthy',
-    latencyMs: 95,
-    metadata: { lastMsgId: 1973, channel: 'Admin Ops' },
+    subtitle: 'Ops & Drift Alerts',
+    status: 'unknown',
+    provider: 'Telegram',
+    metadata: { channel: 'Admin Ops' },
   },
 ];
 
 export const SUPREMEAI_MESH_EDGES: MeshEdge[] = [
-  { id: 'e1', source: 'tower-mcp', target: 'prov-cloudflare', kind: 'control' },
-  { id: 'e2', source: 'tower-mcp', target: 'prov-supabase', kind: 'data' },
-  { id: 'e3', source: 'tower-mcp', target: 'prov-redis', kind: 'data' },
-  { id: 'e4', source: 'tower-mcp', target: 'prov-infisical', kind: 'control' },
-  { id: 'e5', source: 'tower-mcp', target: 'prov-render', kind: 'control' },
-  { id: 'e6', source: 'repo-core', target: 'prov-render', kind: 'deploy', label: 'b5ebd12' },
-  { id: 'e7', source: 'repo-public', target: 'prov-cloudflare', kind: 'deploy', label: '62611a9' },
-  { id: 'e8', source: 'fe-studio', target: 'prov-cloudflare', kind: 'runtime' },
-  { id: 'e9', source: 'fe-desktop', target: 'svc-api', kind: 'runtime' },
-  { id: 'e10', source: 'prov-cloudflare', target: 'svc-api', kind: 'runtime' },
+  { id: 'e1', source: 'tower-mcp', target: 'prov-cloudflare', kind: 'control', label: 'edge bridge' },
+  { id: 'e2', source: 'tower-mcp', target: 'prov-supabase', kind: 'data', label: 'audit + state' },
+  { id: 'e3', source: 'tower-mcp', target: 'prov-redis', kind: 'data', label: 'leases + cache' },
+  { id: 'e4', source: 'tower-mcp', target: 'prov-infisical', kind: 'control', label: 'secrets' },
+  { id: 'e5', source: 'tower-mcp', target: 'prov-render', kind: 'control', label: 'fleet control' },
+  { id: 'e6', source: 'repo-core', target: 'prov-render', kind: 'deploy', label: 'main deploy' },
+  { id: 'e7', source: 'repo-public', target: 'prov-cloudflare', kind: 'deploy', label: 'pages deploy' },
+  { id: 'e8', source: 'fe-studio', target: 'prov-cloudflare', kind: 'runtime', label: 'edge proxy' },
+  { id: 'e9', source: 'fe-desktop', target: 'svc-api', kind: 'runtime', label: 'api client' },
+  { id: 'e10', source: 'prov-cloudflare', target: 'svc-api', kind: 'runtime', label: 'upstream api' },
   { id: 'e11', source: 'prov-render', target: 'svc-primary', kind: 'runtime' },
   { id: 'e12', source: 'prov-render', target: 'svc-api', kind: 'runtime' },
   { id: 'e13', source: 'prov-render', target: 'svc-worker', kind: 'runtime' },
   { id: 'e14', source: 'prov-render', target: 'svc-scraper', kind: 'runtime' },
   { id: 'e15', source: 'prov-render', target: 'svc-brain', kind: 'runtime' },
-  { id: 'e16', source: 'svc-primary', target: 'prov-supabase', kind: 'data' },
-  { id: 'e17', source: 'svc-primary', target: 'prov-redis', kind: 'data' },
-  { id: 'e18', source: 'agent-pr-guard', target: 'repo-core', kind: 'control' },
-  { id: 'e19', source: 'agent-telegram', target: 'tower-mcp', kind: 'control' },
+  { id: 'e16', source: 'svc-primary', target: 'prov-supabase', kind: 'data', label: 'postgres' },
+  { id: 'e17', source: 'svc-primary', target: 'prov-redis', kind: 'data', label: 'redis' },
+  { id: 'e18', source: 'agent-pr-guard', target: 'repo-core', kind: 'control', label: 'ci gate' },
+  { id: 'e19', source: 'agent-telegram', target: 'tower-mcp', kind: 'control', label: 'ops alerts' },
 ];
 
 export interface QuotaMetric {
@@ -352,13 +347,6 @@ export interface QuotaMetric {
   unit: string;
   tone: 'emerald' | 'amber' | 'rose';
 }
-
-export const SUPREMEAI_QUOTA_METRICS: QuotaMetric[] = [
-  { id: 'render-build', label: 'Render Free Build Minutes', used: 177.2, limit: 500, unit: 'min', tone: 'emerald' },
-  { id: 'redis-quota', label: 'Upstash Redis Primary Quota', used: 75, limit: 100, unit: '%', tone: 'amber' },
-  { id: 'core-reachable', label: 'Core Architecture Reachability', used: 1668, limit: 2197, unit: 'mods', tone: 'emerald' },
-  { id: 'sha-parity', label: 'Render Fleet SHA Parity', used: 0, limit: 6, unit: 'svcs', tone: 'rose' },
-];
 
 /**
  * বাংলা মন্তব্য: প্রতিটি নোডকে তার রিং অনুযায়ী সমান কৌণিক দূরত্বে (Radial Orbit) পজিশন করে।
@@ -403,7 +391,7 @@ export function buildPlanetaryLayout(nodes: MeshNode[]): Map<string, PlacedMeshN
 }
 
 /** দুটি নোডের মধ্যে মসৃণ কোয়াড্রাটিক বেজিয়ার কার্ভ পাথ তৈরি করে */
-export function edgePath(a: PlacedMeshNode, b: PlacedMeshNode): string {
+export function edgePath(a: { x: number; y: number }, b: { x: number; y: number }): string {
   const mx = (a.x + b.x) / 2;
   const my = (a.y + b.y) / 2;
   const dx = b.x - a.x;
@@ -566,6 +554,10 @@ export function mapOverviewToMeshNodes(
     (overview?.incidents?.acknowledged ?? 0) +
     (overview?.incidents?.mitigated ?? 0);
 
+  // বাংলা মন্তব্য: লাইভ github-core ডিপ্লয়মেন্ট SHA পেলে কেবল তখনই Render সার্ভিসের সাথে তুলনা করে ড্রিফ্ট দেখানো হয়।
+  const liveCoreHeadSha =
+    deployments.find((d) => d.id.toLowerCase() === 'github-core')?.commit || undefined;
+
   return SUPREMEAI_MESH_NODES.map((baseNode) => {
     const aliases = MESH_NODE_ALIASES[baseNode.id] ?? [baseNode.id];
     const isSimulatedFailure = aliases.some((a) => simulatedFailureIds.has(a));
@@ -595,7 +587,7 @@ export function mapOverviewToMeshNodes(
       return aliases.some((a) => id === a || svc.includes(a));
     });
 
-    let status: MeshNodeStatus = 'offline';
+    let status: MeshNodeStatus = 'unknown';
     if (isSimulatedFailure) {
       status = 'offline';
     } else {
@@ -619,19 +611,15 @@ export function mapOverviewToMeshNodes(
         if (statuses.some((s) => s === 'offline')) status = 'offline';
         else if (statuses.some((s) => s === 'degraded')) status = 'degraded';
         else status = 'healthy';
-      } else if (!overview) {
-        status = 'degraded';
       }
     }
 
     const liveSha = matchedDeployment?.commit || undefined;
-    const intendedSha =
-      typeof baseNode.metadata.intendedSha === 'string' ? baseNode.metadata.intendedSha : undefined;
     if (
       status !== 'offline' &&
       liveSha &&
-      intendedSha &&
-      liveSha !== intendedSha &&
+      liveCoreHeadSha &&
+      liveSha !== liveCoreHeadSha &&
       baseNode.kind === 'service'
     ) {
       status = 'drift';
@@ -655,7 +643,7 @@ export function mapOverviewToMeshNodes(
     if (!isSimulatedFailure) {
       if (criticalIncidents > 0) {
         status = 'offline';
-      } else if (activeIncidents > 0 && status === 'healthy') {
+      } else if (activeIncidents > 0 && (status === 'healthy' || status === 'unknown')) {
         status = 'degraded';
       }
     }
@@ -666,6 +654,12 @@ export function mapOverviewToMeshNodes(
       criticalIncidents,
     };
 
+    if (liveCoreHeadSha && baseNode.kind === 'service') {
+      metadata.intendedSha = liveCoreHeadSha;
+    }
+    if (liveSha && baseNode.kind === 'service') {
+      metadata.deployedSha = liveSha;
+    }
     if (baseNode.id === 'tower-mcp') {
       metadata.globalActiveIncidents = globalActiveIncidents;
       metadata.criticalOpen = overview?.incidents?.criticalOpen ?? 0;
@@ -695,9 +689,8 @@ export function mapOverviewToMeshNodes(
       subtitle,
       status,
       latencyMs,
-      sha: liveSha ?? (baseNode.kind === 'repo' ? baseNode.sha : undefined),
+      sha: liveSha,
       metadata,
     };
   });
 }
-

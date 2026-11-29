@@ -123,7 +123,14 @@ describe('AdminArchitectureTopologyView /admin-api/overview planetary visualizer
       return new Response(JSON.stringify({}), { status: 200 });
     });
 
-    render(<AdminArchitectureTopologyView onNavigateTab={vi.fn()} />);
+    const onNavigateTab = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<AdminArchitectureTopologyView onNavigateTab={onNavigateTab} />);
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -143,12 +150,57 @@ describe('AdminArchitectureTopologyView /admin-api/overview planetary visualizer
     expect(screen.getByTestId('mesh-node-tower-mcp').textContent).toContain('2 inc');
     expect(screen.getByTestId('mesh-node-repo-core').textContent).toContain('abc1234');
 
-    // Clicking planetary node opens the diagnostic drawer with live mapped metadata
-    fireEvent.click(screen.getByTestId('mesh-node-svc-api'));
+    // Priority Attention Strip surfaces real offline svc-api node and opens its drawer on click
+    const attentionStrip = screen.getByTestId('topology-attention-strip');
+    expect(attentionStrip.textContent).toContain('Gateway API Shield');
+    fireEvent.click(screen.getByTestId('attention-jump-svc-api'));
+
     const drawer = screen.getByTestId('topology-diagnostic-drawer');
     expect(within(drawer).getByText('Gateway API Shield')).toBeTruthy();
     expect(
       within(drawer).getByText(/2 active incidents mapped from \/admin-api\/overview/)
     ).toBeTruthy();
+
+    // Copy JSON Diagnostics copies real node telemetry bundle
+    fireEvent.click(within(drawer).getByTestId('drawer-copy-diagnostics'));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    expect(writeText.mock.calls[0][0]).toContain('"svc-api"');
+
+    // Kind filter bar is interactive and drawer supports Connections tab + honest queued action confirmation
+    expect(screen.getByTestId('topology-filter-service')).toBeTruthy();
+    fireEvent.click(within(drawer).getByTestId('drawer-tab-connections'));
+    expect(within(drawer).getByText(/BFS Blast Radius/)).toBeTruthy();
+
+    fireEvent.click(within(drawer).getByTestId('drawer-tab-overview'));
+    fireEvent.click(within(drawer).getByTestId('topology-action-restart_request'));
+    const confirmBox = within(drawer).getByTestId('topology-action-confirm');
+    expect(confirmBox.textContent).toContain('Queued');
+    expect(confirmBox.textContent).toContain('not auto-executed');
+
+    // Shortest-Path BFS Tracer highlights route between Studio UI and Supabase
+    fireEvent.change(screen.getByTestId('topology-path-start'), { target: { value: 'fe-studio' } });
+    fireEvent.change(screen.getByTestId('topology-path-end'), { target: { value: 'prov-supabase' } });
+    const pathSummary = screen.getByTestId('topology-path-summary');
+    expect(pathSummary.textContent).toContain('Shortest path');
+    expect(pathSummary.textContent).toContain('Studio Web');
+    expect(pathSummary.textContent).toContain('Supabase');
+
+    // 8-Domain Constellation Atlas renders live domains and navigates to real Admin Console tabs
+    fireEvent.click(screen.getByTestId('topology-tab-constellation'));
+    expect(screen.getByTestId('constellation-svg')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('constellation-domain-ai-llm-routing'));
+    fireEvent.click(screen.getByTestId('constellation-open-tab'));
+    expect(onNavigateTab).toHaveBeenCalledWith('provider-keys');
+  });
+
+  it('marks unprobed nodes honestly as unknown instead of fabricated drift or healthy', () => {
+    const nodes = mapOverviewToMeshNodes(null, {}, {});
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    expect(byId.get('fe-desktop')?.status).toBe('unknown');
+    expect(byId.get('svc-worker')?.status).toBe('unknown');
+    expect(byId.get('svc-worker')?.sha).toBeUndefined();
   });
 });
+
