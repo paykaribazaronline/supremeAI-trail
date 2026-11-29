@@ -17,14 +17,19 @@ import {
   type GraphEdgeKind,
   type GraphLevelView,
   type GraphNodeItem,
-  type GraphNodeStatus,
 } from './adminGraphTypes';
 import {
   NodeStatusIconOverlay,
   normalizeOverlayHealth,
 } from './NodeStatusIconOverlay';
 
-export type GraphStatusFilter = 'all' | GraphNodeStatus;
+import {
+  CanvasHealthFilterDock,
+  type GraphStatusCounts,
+  type GraphStatusFilter,
+} from './CanvasHealthFilterDock';
+
+export type { GraphStatusCounts, GraphStatusFilter };
 
 interface SwimlaneGraphCanvasProps {
   view: GraphLevelView;
@@ -33,6 +38,9 @@ interface SwimlaneGraphCanvasProps {
   searchQuery: string;
   issuesOnly: boolean;
   statusFilter?: GraphStatusFilter;
+  statusCounts?: GraphStatusCounts;
+  onStatusFilterChange?: (next: GraphStatusFilter) => void;
+  onToggleIssuesOnly?: () => void;
   highlightedNodeIds?: Set<string> | null;
   highlightedEdgeIds?: Set<string> | null;
   highlightModeLabel?: string | null;
@@ -42,6 +50,8 @@ interface SwimlaneGraphCanvasProps {
   onSelectNode: (node: GraphNodeItem) => void;
   onInspectNode: (node: GraphNodeItem) => void;
   onShowNodeLogs?: (node: GraphNodeItem) => void;
+  onRestartNode?: (node: GraphNodeItem) => void;
+  onDrainNode?: (node: GraphNodeItem) => void;
   onSelectEdge: (edge: GraphEdgeItem) => void;
   onClearSelection: () => void;
 }
@@ -66,7 +76,7 @@ interface LaneBox {
 }
 
 const NODE_W = 248;
-const NODE_H = 92;
+const NODE_H = 108;
 const LANE_PAD_X = 20;
 const LANE_HEADER_H = 38;
 const LANE_PAD_BOTTOM = 22;
@@ -91,6 +101,9 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
   searchQuery,
   issuesOnly,
   statusFilter = 'all',
+  statusCounts,
+  onStatusFilterChange,
+  onToggleIssuesOnly,
   highlightedNodeIds = null,
   highlightedEdgeIds = null,
   highlightModeLabel = null,
@@ -100,6 +113,8 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
   onSelectNode,
   onInspectNode,
   onShowNodeLogs,
+  onRestartNode,
+  onDrainNode,
   onSelectEdge,
   onClearSelection,
 }) => {
@@ -288,14 +303,18 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
 
   const fitToView = useCallback(() => {
     const padX = 28;
-    const padY = 24;
+    const topReserve = 46;
+    const bottomReserve = 46;
     const usableW = Math.max(320, viewportSize.width - padX * 2);
-    const usableH = Math.max(260, viewportSize.height - padY * 2 - 44);
+    const usableH = Math.max(240, viewportSize.height - topReserve - bottomReserve);
     const scaleX = usableW / Math.max(1, layout.worldW);
     const scaleY = usableH / Math.max(1, layout.worldH);
     const nextZoom = Math.min(1.08, Math.max(0.45, Math.min(scaleX, scaleY)));
     const nextPanX = (viewportSize.width - layout.worldW * nextZoom) / 2;
-    const nextPanY = Math.max(10, (viewportSize.height - 44 - layout.worldH * nextZoom) / 2);
+    const nextPanY = Math.max(
+      topReserve,
+      topReserve + (usableH - layout.worldH * nextZoom) / 2
+    );
     setZoom(Number(nextZoom.toFixed(3)));
     setPan({ x: Math.round(nextPanX), y: Math.round(nextPanY) });
   }, [layout.worldW, layout.worldH, viewportSize.width, viewportSize.height]);
@@ -405,14 +424,14 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
       ref={containerRef}
       onWheel={handleWheel}
       data-testid="swimlane-graph-canvas"
-      className={`relative flex-1 rounded-xl overflow-hidden border border-slate-800/90 bg-[#060b16] select-none ${
+      className={`relative flex-1 rounded-xl overflow-hidden border border-slate-800/90 bg-[#050914] select-none ${
         isExpanded
-          ? 'min-h-[700px] h-[calc(100vh-140px)]'
-          : 'min-h-[540px] h-[calc(100vh-250px)] max-h-[820px]'
+          ? 'min-h-[740px] h-[calc(100vh-118px)]'
+          : 'min-h-[580px] h-[calc(100vh-185px)] max-h-[860px]'
       }`}
       style={{
         backgroundImage:
-          'radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px)',
+          'radial-gradient(rgba(56, 189, 248, 0.11) 1px, transparent 1px)',
         backgroundSize: '20px 20px',
       }}
     >
@@ -482,8 +501,8 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                 width={lane.w}
                 height={lane.h}
                 rx={14}
-                fill="rgba(13, 21, 38, 0.64)"
-                stroke="rgba(148, 163, 184, 0.13)"
+                fill="rgba(9, 18, 36, 0.72)"
+                stroke="rgba(56, 189, 248, 0.14)"
                 strokeWidth={1}
               />
               <text
@@ -669,7 +688,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                 tabIndex={0}
                 opacity={dimmedByHighlight ? 0.25 : 1}
                 aria-label={`${node.title}, ${node.statusText}, ${node.summaryLine}`}
-                className="cursor-pointer outline-none transition-opacity"
+                className="group cursor-pointer outline-none transition-opacity"
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectNode(node);
@@ -795,8 +814,8 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                 </text>
 
                 <text
-                  x={w - (node.canDrillDown ? 114 : 74)}
-                  y={79}
+                  x={w - (node.canDrillDown ? 56 : 13)}
+                  y={77}
                   textAnchor="end"
                   fill="#94a3b8"
                   fontSize={9.5}
@@ -804,59 +823,15 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                 >
                   {typeof node.latencyMs === 'number'
                     ? `${node.latencyMs}ms`
-                    : truncateText(node.metricBadge || '', 11)}
+                    : truncateText(node.metricBadge || '', 13)}
                 </text>
-
-                {/* Show Logs Button Overlay on Node Card */}
-                {onShowNodeLogs && (
-                  <g
-                    data-testid={`node-show-logs-${node.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Show Logs for ${node.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onShowNodeLogs(node);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onShowNodeLogs(node);
-                      }
-                    }}
-                  >
-                    <title>Show latest system &amp; health logs for {node.title}</title>
-                    <rect
-                      x={w - (node.canDrillDown ? 110 : 70)}
-                      y={67}
-                      width={56}
-                      height={16}
-                      rx={4}
-                      fill="rgba(14, 165, 233, 0.14)"
-                      stroke="rgba(56, 189, 248, 0.48)"
-                      strokeWidth={0.85}
-                    />
-                    <text
-                      x={w - (node.canDrillDown ? 82 : 42)}
-                      y={78}
-                      textAnchor="middle"
-                      fill="#7dd3fc"
-                      fontSize={8.5}
-                      fontWeight={700}
-                      className="font-mono"
-                    >
-                      Show Logs
-                    </text>
-                  </g>
-                )}
 
                 {/* Drill Level Pill + Quick Inspect Button */}
                 {node.canDrillDown && (
                   <>
                     <rect
                       x={w - 50}
-                      y={67}
+                      y={65}
                       width={22}
                       height={16}
                       rx={4}
@@ -866,7 +841,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                     />
                     <text
                       x={w - 39}
-                      y={78}
+                      y={76}
                       textAnchor="middle"
                       fill="#cbd5e1"
                       fontSize={9}
@@ -886,7 +861,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                       <title>Inspect {node.title} details, logs & actions without drilling down</title>
                       <rect
                         x={w - 25}
-                        y={67}
+                        y={65}
                         width={16}
                         height={16}
                         rx={4}
@@ -896,7 +871,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                       />
                       <text
                         x={w - 17}
-                        y={78.5}
+                        y={76.5}
                         textAnchor="middle"
                         fill="#7dd3fc"
                         fontSize={10}
@@ -907,6 +882,149 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
                       </text>
                     </g>
                   </>
+                )}
+
+                {/* Emergency Node Overlay Quick-Actions Row — calm at rest, sharp on hover/select */}
+                {(onShowNodeLogs || onRestartNode || onDrainNode) && (
+                  <g
+                    transform="translate(12, 85)"
+                    className={`transition-opacity duration-150 ${
+                      isHovered || isSelected || node.status === 'error'
+                        ? 'opacity-100'
+                        : 'opacity-70 group-hover:opacity-100 group-focus-within:opacity-100'
+                    }`}
+                  >
+                    {onShowNodeLogs && (
+                      <g
+                        data-testid={`node-show-logs-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Show Logs for ${node.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onShowNodeLogs(node);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onShowNodeLogs(node);
+                          }
+                        }}
+                      >
+                        <title>Show latest system &amp; health logs for {node.title}</title>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={64}
+                          height={16}
+                          rx={4}
+                          fill="rgba(14, 165, 233, 0.14)"
+                          stroke="rgba(56, 189, 248, 0.48)"
+                          strokeWidth={0.85}
+                        />
+                        <text
+                          x={32}
+                          y={11}
+                          textAnchor="middle"
+                          fill="#7dd3fc"
+                          fontSize={8.5}
+                          fontWeight={700}
+                          className="font-mono"
+                        >
+                          Show Logs
+                        </text>
+                      </g>
+                    )}
+
+                    {onRestartNode && (
+                      <g
+                        transform="translate(70, 0)"
+                        data-testid={`node-restart-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Restart Node for ${node.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRestartNode(node);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onRestartNode(node);
+                          }
+                        }}
+                      >
+                        <title>Restart Node ({node.title}) — requires confirmation</title>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={74}
+                          height={16}
+                          rx={4}
+                          fill="rgba(239, 68, 68, 0.14)"
+                          stroke="rgba(248, 113, 113, 0.55)"
+                          strokeWidth={0.85}
+                        />
+                        <text
+                          x={37}
+                          y={11}
+                          textAnchor="middle"
+                          fill="#fca5a5"
+                          fontSize={8.5}
+                          fontWeight={700}
+                          className="font-mono"
+                        >
+                          Restart Node
+                        </text>
+                      </g>
+                    )}
+
+                    {onDrainNode && (
+                      <g
+                        transform="translate(150, 0)"
+                        data-testid={`node-drain-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Drain Traffic for ${node.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDrainNode(node);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onDrainNode(node);
+                          }
+                        }}
+                      >
+                        <title>Drain Traffic ({node.title}) — requires confirmation</title>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={74}
+                          height={16}
+                          rx={4}
+                          fill="rgba(245, 158, 11, 0.14)"
+                          stroke="rgba(251, 191, 36, 0.55)"
+                          strokeWidth={0.85}
+                        />
+                        <text
+                          x={37}
+                          y={11}
+                          textAnchor="middle"
+                          fill="#fde68a"
+                          fontSize={8.5}
+                          fontWeight={700}
+                          className="font-mono"
+                        >
+                          Drain Traffic
+                        </text>
+                      </g>
+                    )}
+                  </g>
                 )}
 
                 {/* Top-Right Red Incident Counter Badge */}
@@ -939,11 +1057,22 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
         </g>
       </svg>
 
+      {/* Floating Top-Left In-Canvas Health Status Filter Dock */}
+      {statusCounts && onStatusFilterChange && onToggleIssuesOnly && (
+        <CanvasHealthFilterDock
+          statusFilter={statusFilter}
+          statusCounts={statusCounts}
+          issuesOnly={issuesOnly}
+          onStatusFilterChange={onStatusFilterChange}
+          onToggleIssuesOnly={onToggleIssuesOnly}
+        />
+      )}
+
       {/* Active Path / Blast Radius Banner */}
       {highlightModeLabel && (
         <div
           data-testid="graph-highlight-banner"
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sky-950/95 border border-sky-500/60 text-xs text-sky-100 shadow-lg"
+          className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sky-950/95 border border-sky-500/60 text-xs text-sky-100 shadow-lg"
         >
           <span className="font-mono">{highlightModeLabel}</span>
           {onClearHighlight && (
@@ -1035,7 +1164,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
 
       {/* Hovered Edge Live HUD Callout */}
       {hoveredEdge && (
-        <div className="absolute top-3 left-3 z-10 max-w-md px-3 py-2 rounded-lg bg-slate-950/95 border border-slate-700/90 shadow-xl pointer-events-none">
+        <div className="absolute top-14 left-3 z-10 max-w-md px-3 py-2 rounded-lg bg-slate-950/95 border border-slate-700/90 shadow-xl pointer-events-none">
           <div className="flex items-center gap-2 text-xs">
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -1065,7 +1194,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
       {/* Bottom-Left Multi-Color EDGES Interactive Legend */}
       <div
         data-testid="graph-edge-legend"
-        className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 backdrop-blur-sm max-w-[calc(100%-230px)]"
+        className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-[#050914]/92 border border-slate-800/90 backdrop-blur-md max-w-[calc(100%-230px)]"
       >
         <span className="text-[10px] font-mono font-bold tracking-widest text-slate-400 uppercase mr-1">
           EDGES
@@ -1110,7 +1239,7 @@ export const SwimlaneGraphCanvas: React.FC<SwimlaneGraphCanvasProps> = ({
       {/* Bottom-Right Interactive Minimap */}
       <div
         data-testid="graph-minimap"
-        className="hidden sm:block absolute bottom-3 right-3 z-10 rounded-lg bg-[#050914]/95 border border-slate-800 shadow-lg overflow-hidden"
+        className="hidden sm:block absolute bottom-3 right-3 z-10 rounded-xl bg-[#050914]/95 border border-sky-500/25 shadow-xl overflow-hidden backdrop-blur-md"
       >
         <svg
           width={miniW}

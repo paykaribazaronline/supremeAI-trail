@@ -139,4 +139,25 @@ describe('AdminGroupHubView & AdminEntityInspectorDrawer', () => {
     expect(onNavigate).toHaveBeenCalledWith('mcp-tower');
     expect(consumeAdminSubView('mcp-tower')).toBe('models');
   });
+
+  it('renders round-orb radial constellation map & obsidian/cyan minimap on group hubs with interactive orb drill & inspect', () => {
+    const onNavigate = vi.fn();
+    render(
+      <>
+        <AdminGroupHubView groupId="users" onNavigateTab={onNavigate} />
+        <AdminEntityInspectorDrawer onNavigateTab={onNavigate} />
+      </>
+    );
+
+    expect(screen.getByTestId('group-radial-map-users')).toBeTruthy();
+    expect(screen.getByTestId('group-radial-minimap')).toBeTruthy();
+
+    // Clicking a round entity orb opens the slide-out inspector drawer
+    fireEvent.click(screen.getByTestId('group-radial-entity-c-1'));
+    expect(screen.getByTestId('admin-entity-inspector-drawer').textContent).toContain('Tariq Karim');
+
+    // Clicking a round sub-group orb navigates directly to that sub-tab
+    fireEvent.click(screen.getByTestId('group-radial-subnode-team-access'));
+    expect(onNavigate).toHaveBeenCalledWith('team-access');
+  });
 });

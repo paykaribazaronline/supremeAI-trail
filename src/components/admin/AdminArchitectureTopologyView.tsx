@@ -31,6 +31,12 @@ import {
   normalizeOverlayHealth,
 } from './graph/NodeStatusIconOverlay';
 import { NodeLogsModal, type NodeLogsModalTarget } from './graph/NodeLogsModal';
+import {
+  NodeMaintenanceConfirmModal,
+  type EmergencyMaintenanceAction,
+  type NodeMaintenanceTarget,
+} from './graph/NodeMaintenanceConfirmModal';
+import { controlCenterService } from '../../services/controlCenterService';
 import type { GraphNodeLogEntry } from './graph/adminGraphTypes';
 import {
   computeNeighborTopology,
@@ -550,6 +556,10 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
   const [lastProbeTime, setLastProbeTime] = useState<number>(Date.now());
   const [simulatedFailureIds, setSimulatedFailureIds] = useState<Set<string>>(new Set());
   const [logModalTarget, setLogModalTarget] = useState<NodeLogsModalTarget | null>(null);
+  const [pendingMaintenance, setPendingMaintenance] = useState<{
+    node: NodeMaintenanceTarget;
+    action: EmergencyMaintenanceAction;
+  } | null>(null);
   const [overviewPayload, setOverviewPayload] = useState<OverviewMeshPayload | null>(null);
   const [overviewMeta, setOverviewMeta] = useState<{
     provenance?: string;
@@ -1375,6 +1385,40 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
       logs: events,
       legacyTabId: 'admin-logs',
     });
+  };
+
+  // বাংলা মন্তব্য: জরুরি Restart Node / Drain Traffic কনফার্মেশন শেষে অডিটেড কন্ট্রোল-প্লেন অ্যাকশন চালায়।
+  const handleConfirmMaintenance = async ({
+    node,
+    action,
+    reason,
+  }: {
+    node: NodeMaintenanceTarget;
+    action: EmergencyMaintenanceAction;
+    reason: string;
+  }) => {
+    const actionId = action === 'restart' ? 'restart_request' : 'maintenance_on';
+    const res = await controlCenterService.executeTopologyAction({
+      nodeId: node.topologyNodeId || node.id,
+      nodeLabel: node.title,
+      actionId,
+      reason,
+    });
+    setPendingMaintenance(null);
+    if (res.event) {
+      handleTopologyActionCompleted({
+        nodeId: node.id,
+        actionId,
+        event: res.event,
+        latencyMs: res.latencyMs,
+        probeStatus: res.probeStatus,
+      });
+    } else {
+      toast.success(
+        action === 'restart' ? 'Restart requested' : 'Traffic drain active',
+        res.message || `${node.title} updated`
+      );
+    }
   };
 
   const handleMeshPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -2322,50 +2366,144 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                         .join(' · ')}
                     </text>
 
-                    {/* 'Show Logs' Button on Planetary Mesh Node Overlay */}
-                    <g
-                      transform={`translate(0, ${node.r + 44})`}
-                      data-testid={`mesh-show-logs-${node.id}`}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Show Logs for ${node.label}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openNodeLogsModal({
-                          id: node.id,
-                          title: node.label,
-                          subtitle: `${KIND_META[node.kind].label} · ${node.subtitle}`,
-                          status: node.status,
-                          statusText: flags?.maintenance ? 'Maint' : statusMeta.label,
-                          latencyMs: node.latencyMs,
-                          sha: node.sha,
-                          healthMsg: `Live status: ${statusMeta.label}${typeof node.latencyMs === 'number' ? ` · ${node.latencyMs}ms` : ''}${node.sha ? ` · SHA ${node.sha}` : ''}`,
-                        });
-                      }}
-                    >
-                      <title>Show latest system &amp; health events for {node.label}</title>
-                      <rect
-                        x={-34}
-                        y={-8}
-                        width={68}
-                        height={16}
-                        rx={4}
-                        fill="rgba(14, 165, 233, 0.16)"
-                        stroke="rgba(56, 189, 248, 0.55)"
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        x={0}
-                        y={3}
-                        textAnchor="middle"
-                        fontSize="8.5"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                        fill="#7dd3fc"
+                    {/* Node Overlay Quick-Actions: Show Logs | Restart Node | Drain Traffic */}
+                    <g transform={`translate(0, ${node.r + 44})`}>
+                      <g
+                        transform="translate(-44, 0)"
+                        data-testid={`mesh-show-logs-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Show Logs for ${node.label}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNodeLogsModal({
+                            id: node.id,
+                            title: node.label,
+                            subtitle: `${KIND_META[node.kind].label} · ${node.subtitle}`,
+                            status: node.status,
+                            statusText: flags?.maintenance ? 'Maint' : statusMeta.label,
+                            latencyMs: node.latencyMs,
+                            sha: node.sha,
+                            healthMsg: `Live status: ${statusMeta.label}${typeof node.latencyMs === 'number' ? ` · ${node.latencyMs}ms` : ''}${node.sha ? ` · SHA ${node.sha}` : ''}`,
+                          });
+                        }}
                       >
-                        Show Logs
-                      </text>
+                        <title>Show latest system &amp; health events for {node.label}</title>
+                        <rect
+                          x={-28}
+                          y={-8}
+                          width={56}
+                          height={16}
+                          rx={4}
+                          fill="rgba(14, 165, 233, 0.16)"
+                          stroke="rgba(56, 189, 248, 0.55)"
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          fontSize="8"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                          fill="#7dd3fc"
+                        >
+                          Show Logs
+                        </text>
+                      </g>
+
+                      <g
+                        transform="translate(10, 0)"
+                        data-testid={`mesh-restart-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Restart Node for ${node.label}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingMaintenance({
+                            action: 'restart',
+                            node: {
+                              id: node.id,
+                              topologyNodeId: node.id,
+                              title: node.label,
+                              subtitle: `${KIND_META[node.kind].label} · ${node.subtitle}`,
+                              status: node.status,
+                              statusText: statusMeta.label,
+                            },
+                          });
+                        }}
+                      >
+                        <title>Restart Node ({node.label}) — requires confirmation</title>
+                        <rect
+                          x={-22}
+                          y={-8}
+                          width={44}
+                          height={16}
+                          rx={4}
+                          fill="rgba(239, 68, 68, 0.16)"
+                          stroke="rgba(248, 113, 113, 0.6)"
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          fontSize="8"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                          fill="#fca5a5"
+                        >
+                          Restart
+                        </text>
+                      </g>
+
+                      <g
+                        transform="translate(54, 0)"
+                        data-testid={`mesh-drain-${node.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Drain Traffic for ${node.label}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingMaintenance({
+                            action: 'drain',
+                            node: {
+                              id: node.id,
+                              topologyNodeId: node.id,
+                              title: node.label,
+                              subtitle: `${KIND_META[node.kind].label} · ${node.subtitle}`,
+                              status: node.status,
+                              statusText: statusMeta.label,
+                            },
+                          });
+                        }}
+                      >
+                        <title>Drain Traffic ({node.label}) — requires confirmation</title>
+                        <rect
+                          x={-18}
+                          y={-8}
+                          width={36}
+                          height={16}
+                          rx={4}
+                          fill="rgba(245, 158, 11, 0.16)"
+                          stroke="rgba(251, 191, 36, 0.6)"
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          fontSize="8"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                          fill="#fde68a"
+                        >
+                          Drain
+                        </text>
+                      </g>
                     </g>
                   </g>
                 );
@@ -2551,47 +2689,136 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
                       : node.codebasePath}
                   </text>
 
-                  {/* 'Show Logs' Button on Service Card Overlay */}
-                  <g
-                    transform={`translate(${cardWidth - 52}, ${cardHeight - 18})`}
-                    data-testid={`svc-show-logs-${node.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Show Logs for ${node.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openNodeLogsModal({
-                        id: node.id,
-                        title: node.name,
-                        subtitle: `${node.platform} · ${node.codebasePath}`,
-                        status,
-                        statusText: status,
-                        latencyMs: h?.response_time_ms ?? null,
-                        healthMsg: h?.message || `${node.name} health: ${status}`,
-                        blastRadius: node.blastRadius,
-                      });
-                    }}
-                  >
-                    <title>Show latest system &amp; health events for {node.name}</title>
-                    <rect
-                      width={46}
-                      height={14}
-                      rx={3.5}
-                      fill="rgba(14, 165, 233, 0.16)"
-                      stroke="rgba(56, 189, 248, 0.55)"
-                      strokeWidth={0.8}
-                    />
-                    <text
-                      x={23}
-                      y={9.5}
-                      textAnchor="middle"
-                      fontSize="7.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                      fill="#7dd3fc"
+                  {/* Service Card Overlay Quick-Actions: Logs | Restart | Drain */}
+                  <g transform={`translate(10, ${cardHeight - 17})`}>
+                    <g
+                      data-testid={`svc-show-logs-${node.id}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Show Logs for ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openNodeLogsModal({
+                          id: node.id,
+                          title: node.name,
+                          subtitle: `${node.platform} · ${node.codebasePath}`,
+                          status,
+                          statusText: status,
+                          latencyMs: h?.response_time_ms ?? null,
+                          healthMsg: h?.message || `${node.name} health: ${status}`,
+                          blastRadius: node.blastRadius,
+                        });
+                      }}
                     >
-                      Show Logs
-                    </text>
+                      <title>Show latest system &amp; health events for {node.name}</title>
+                      <rect
+                        width={36}
+                        height={13}
+                        rx={3}
+                        fill="rgba(14, 165, 233, 0.16)"
+                        stroke="rgba(56, 189, 248, 0.55)"
+                        strokeWidth={0.75}
+                      />
+                      <text
+                        x={18}
+                        y={9}
+                        textAnchor="middle"
+                        fontSize="7"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                        fill="#7dd3fc"
+                      >
+                        Logs
+                      </text>
+                    </g>
+
+                    <g
+                      transform="translate(40, 0)"
+                      data-testid={`svc-restart-${node.id}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Restart Node for ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingMaintenance({
+                          action: 'restart',
+                          node: {
+                            id: node.id,
+                            topologyNodeId: node.id,
+                            title: node.name,
+                            subtitle: `${node.platform} · ${node.codebasePath}`,
+                            status,
+                            statusText: status,
+                            blastRadius: node.blastRadius,
+                          },
+                        });
+                      }}
+                    >
+                      <title>Restart Node ({node.name}) — requires confirmation</title>
+                      <rect
+                        width={38}
+                        height={13}
+                        rx={3}
+                        fill="rgba(239, 68, 68, 0.16)"
+                        stroke="rgba(248, 113, 113, 0.55)"
+                        strokeWidth={0.75}
+                      />
+                      <text
+                        x={19}
+                        y={9}
+                        textAnchor="middle"
+                        fontSize="7"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                        fill="#fca5a5"
+                      >
+                        Restart
+                      </text>
+                    </g>
+
+                    <g
+                      transform="translate(82, 0)"
+                      data-testid={`svc-drain-${node.id}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Drain Traffic for ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingMaintenance({
+                          action: 'drain',
+                          node: {
+                            id: node.id,
+                            topologyNodeId: node.id,
+                            title: node.name,
+                            subtitle: `${node.platform} · ${node.codebasePath}`,
+                            status,
+                            statusText: status,
+                            blastRadius: node.blastRadius,
+                          },
+                        });
+                      }}
+                    >
+                      <title>Drain Traffic ({node.name}) — requires confirmation</title>
+                      <rect
+                        width={34}
+                        height={13}
+                        rx={3}
+                        fill="rgba(245, 158, 11, 0.16)"
+                        stroke="rgba(251, 191, 36, 0.55)"
+                        strokeWidth={0.75}
+                      />
+                      <text
+                        x={17}
+                        y={9}
+                        textAnchor="middle"
+                        fontSize="7"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                        fill="#fde68a"
+                      >
+                        Drain
+                      </text>
+                    </g>
                   </g>
                 </g>
               );
@@ -2696,6 +2923,13 @@ export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyVi
         onClose={() => setLogModalTarget(null)}
         onRefresh={probeAllServices}
         onOpenFullView={onNavigateTab}
+      />
+
+      {/* Emergency Maintenance Confirmation Dialog (Restart Node / Drain Traffic) */}
+      <NodeMaintenanceConfirmModal
+        pending={pendingMaintenance}
+        onCancel={() => setPendingMaintenance(null)}
+        onConfirm={handleConfirmMaintenance}
       />
 
       {/* বাংলা মন্তব্য: আগে visual-cockpit ট্যাবে থাকা VisualQueueConveyor ও ProviderRadar

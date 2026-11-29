@@ -55,8 +55,8 @@ export interface SwimlaneDef {
 
 export const LEVEL1_SWIMLANES: readonly SwimlaneDef[] = [
   { id: 'clients-people', label: 'Clients & People', accent: '#38bdf8' },
-  { id: 'edge-security', label: 'Edge & Security', accent: '#60a5fa' },
-  { id: 'control-runtime', label: 'Control & Runtime', accent: '#a78bfa' },
+  { id: 'edge-security', label: 'Edge & Security', accent: '#818cf8' },
+  { id: 'control-runtime', label: 'Control & Runtime', accent: '#c084fc' },
   { id: 'state-ai-ops', label: 'State, AI & Ops', accent: '#34d399' },
 ] as const;
 
@@ -76,7 +76,7 @@ export const EDGE_KIND_META: Record<
   },
   data: {
     label: 'data',
-    color: '#34d399',
+    color: '#10b981',
     description: 'Postgres, Redis, Qdrant, backups & schema persistence',
   },
   deploy: {
@@ -103,29 +103,29 @@ export const NODE_STATUS_STYLE: Record<
   healthy: {
     label: 'Healthy',
     color: '#34d399',
-    border: 'rgba(52, 211, 153, 0.55)',
-    badgeBg: 'rgba(16, 185, 129, 0.14)',
+    border: 'rgba(16, 185, 129, 0.58)',
+    badgeBg: 'rgba(16, 185, 129, 0.16)',
     dot: '#10b981',
   },
   warning: {
     label: 'Degraded',
     color: '#fbbf24',
-    border: 'rgba(251, 191, 36, 0.65)',
-    badgeBg: 'rgba(245, 158, 11, 0.16)',
+    border: 'rgba(245, 158, 11, 0.72)',
+    badgeBg: 'rgba(245, 158, 11, 0.18)',
     dot: '#f59e0b',
   },
   error: {
     label: 'Critical',
     color: '#f87171',
-    border: 'rgba(239, 68, 68, 0.8)',
-    badgeBg: 'rgba(239, 68, 68, 0.18)',
+    border: 'rgba(239, 68, 68, 0.85)',
+    badgeBg: 'rgba(239, 68, 68, 0.2)',
     dot: '#ef4444',
   },
   unknown: {
     label: 'Unverified',
     color: '#94a3b8',
-    border: 'rgba(100, 116, 139, 0.45)',
-    badgeBg: 'rgba(100, 116, 139, 0.14)',
+    border: 'rgba(100, 116, 139, 0.48)',
+    badgeBg: 'rgba(100, 116, 139, 0.15)',
     dot: '#64748b',
   },
 };

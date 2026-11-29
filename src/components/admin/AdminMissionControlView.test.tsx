@@ -1,12 +1,13 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AdminMissionControlView, formatRelativeTime } from './AdminMissionControlView';
 import { AdminSectionTabs } from './AdminSectionTabs';
 import { useAdminHealthStore } from '../../stores/useAdminHealthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import { usePlatformStore } from '../../stores/usePlatformStore';
 import { useAdminInspectorStore } from '../../stores/useAdminInspectorStore';
+import { controlCenterService } from '../../services/controlCenterService';
 import { OPEN_COMMAND_PALETTE_EVENT } from '../../utils/commandPalette';
 
 afterEach(() => {
@@ -166,27 +167,72 @@ describe('AdminMissionControlView (Single-Tab 4-Level Hierarchical Swimlane Grap
     window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, paletteSpy);
   });
 
-  it('renders color-coded NodeStatusIconOverlay on topology nodes and supports Health Status filtering, Path Tracer, All Modules, Quick Ops, and Blast Radius highlight', () => {
+  it('renders color-coded NodeStatusIconOverlay, in-canvas Health Status filter dock, unified Tools drawer (Modules, Path Trace, Ops & KPIs), level-wise Errors & Warnings strip, and Blast Radius highlight', () => {
+    // Seed a warning condition alongside the critical OpenAI failure so BOTH Errors and Warnings appear
+    useAdminStore.setState({
+      queueJobs: [
+        {
+          id: 'job-dlq-1',
+          type: 'crawl',
+          status: 'dlq',
+          attempts: 3,
+          createdAt: new Date().toISOString(),
+          error: 'Timeout waiting for target',
+        } as never,
+      ],
+    });
+
     const onNavigate = vi.fn();
     render(<AdminMissionControlView onNavigateTab={onNavigate} />);
 
-    // 1. Verify NodeStatusIconOverlay reflects live health states (critical red vs healthy green)
+    // 1. Verify Top-Level Errors & Warnings Strip displays BOTH critical errors and warnings with severity filters
+    const alertsStrip = screen.getByTestId('top-alerts-strip');
+    expect(alertsStrip).toBeTruthy();
+    expect(within(alertsStrip).getByTestId('alert-filter-critical').textContent).toMatch(/Errors \([1-9]/);
+    expect(within(alertsStrip).getByTestId('alert-filter-warning').textContent).toMatch(/Warnings \([1-9]/);
+
+    // Filter to Warnings only -> only warning rows shown; filter to Errors only -> only critical rows shown
+    fireEvent.click(screen.getByTestId('alert-filter-warning'));
+    const warnRows = within(screen.getByTestId('admin-issue-list')).getAllByRole('listitem');
+    expect(warnRows.length).toBeGreaterThan(0);
+    expect(warnRows.every((li) => li.getAttribute('data-alert-severity') === 'warning')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('alert-filter-critical'));
+    const errRows = within(screen.getByTestId('admin-issue-list')).getAllByRole('listitem');
+    expect(errRows.length).toBeGreaterThan(0);
+    expect(errRows.every((li) => li.getAttribute('data-alert-severity') === 'critical')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('alert-filter-all'));
+
+    // Collapse & expand alerts strip cleanly
+    fireEvent.click(screen.getByTestId('toggle-alerts-strip'));
+    expect(screen.queryByTestId('admin-issue-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('toggle-alerts-strip'));
+    expect(screen.getByTestId('admin-issue-list')).toBeTruthy();
+
+    // 2. Verify NodeStatusIconOverlay reflects live health states (critical red vs healthy green)
     const aiOverlay = screen.getByTestId('node-status-overlay-grp-ai-vault');
     expect(aiOverlay.getAttribute('data-status-icon')).toBe('critical');
     const clientsOverlay = screen.getByTestId('node-status-overlay-grp-clients');
     expect(clientsOverlay.getAttribute('data-status-icon')).toBe('healthy');
 
-    // 2. Verify Health Status Filter bar filters down to critical nodes and resets cleanly
-    expect(screen.getByTestId('graph-kpi-ribbon')).toBeTruthy();
-    expect(screen.getByTestId('graph-status-filter-bar')).toBeTruthy();
+    // 3. Verify floating in-canvas Health Status Filter bar filters down to critical nodes and resets cleanly
+    const canvas = screen.getByTestId('swimlane-graph-canvas');
+    expect(within(canvas).getByTestId('graph-status-filter-bar')).toBeTruthy();
     fireEvent.click(screen.getByTestId('status-filter-error'));
     expect(screen.getByTestId('graph-node-grp-ai-vault')).toBeTruthy();
     expect(screen.queryByTestId('graph-node-grp-clients')).toBeNull();
     fireEvent.click(screen.getByTestId('status-filter-all'));
     expect(screen.getByTestId('graph-node-grp-clients')).toBeTruthy();
 
-    // 3. Verify Shortest-Path Tracer computes route and displays highlight banner with hop count
-    fireEvent.click(screen.getByTestId('open-path-tracer-btn'));
+    // 4. Verify Unified Tools Drawer organizes Modules, Path Trace, and Ops/KPIs cleanly out of the top bar
+    expect(screen.queryByTestId('graph-tools-drawer')).toBeNull();
+    fireEvent.click(screen.getByTestId('open-tools-menu-btn'));
+    expect(screen.getByTestId('graph-tools-drawer')).toBeTruthy();
+    expect(screen.getByTestId('all-modules-panel')).toBeTruthy();
+
+    // Switch to Path Trace tab and verify shortest-path computation
+    fireEvent.click(screen.getByTestId('tools-tab-path'));
     expect(screen.getByTestId('path-tracer-panel')).toBeTruthy();
     fireEvent.change(screen.getByTestId('path-start-select'), { target: { value: 'grp-clients' } });
     fireEvent.change(screen.getByTestId('path-end-select'), { target: { value: 'grp-ai-vault' } });
@@ -194,11 +240,10 @@ describe('AdminMissionControlView (Single-Tab 4-Level Hierarchical Swimlane Grap
     expect(highlightBanner.textContent).toMatch(/Path:/i);
     expect(highlightBanner.textContent).toMatch(/hop/i);
 
-    // 4. Verify All Modules (26) directory and Quick Ops popovers open cleanly
-    fireEvent.click(screen.getByTestId('open-all-modules-btn'));
-    expect(screen.getByTestId('all-modules-panel')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('open-quick-ops-btn'));
+    // Switch to Ops & Telemetry tab -> contains KPI ribbon & quick ops
+    fireEvent.click(screen.getByTestId('tools-tab-ops'));
     expect(screen.getByTestId('quick-ops-panel')).toBeTruthy();
+    expect(screen.getByTestId('graph-kpi-ribbon')).toBeTruthy();
 
     // 5. Verify Canvas edge label toggle & expand toggle
     fireEvent.click(screen.getByTestId('toggle-edge-labels-btn'));
@@ -245,6 +290,73 @@ describe('AdminMissionControlView (Single-Tab 4-Level Hierarchical Swimlane Grap
     fireEvent.click(screen.getByTestId('breadcrumb-root'));
     fireEvent.click(screen.getByTestId('layout-mode-swimlane'));
     expect(screen.getByTestId('layout-mode-swimlane').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('requires confirmation dialog before executing emergency Restart Node and Drain Traffic quick-actions from node overlay', async () => {
+    const execSpy = vi.spyOn(controlCenterService, 'executeTopologyAction').mockResolvedValue({
+      success: true,
+      outcome: 'queued',
+      mode: 'queue',
+      nodeId: 'grp-control-runtime',
+      actionId: 'restart_request',
+      message: 'Audited restart request queued',
+      event: {
+        id: 'ev-1',
+        nodeId: 'grp-control-runtime',
+        actionId: 'restart_request',
+        risk: 'high',
+        outcome: 'queued',
+        actor: 'admin',
+        message: 'Audited restart request queued',
+        createdAt: new Date().toISOString(),
+      },
+    });
+
+    try {
+      render(<AdminMissionControlView onNavigateTab={vi.fn()} />);
+
+      // 1. Click Restart Node overlay -> opens confirmation modal, does NOT call API yet
+      fireEvent.click(screen.getByTestId('node-restart-grp-control-runtime'));
+      const restartDialog = screen.getByTestId('node-maintenance-confirm-modal');
+      expect(restartDialog.getAttribute('data-maintenance-action')).toBe('restart');
+      expect(execSpy).not.toHaveBeenCalled();
+
+      // Cancel closes modal without executing
+      fireEvent.click(screen.getByTestId('cancel-maintenance-btn'));
+      expect(screen.queryByTestId('node-maintenance-confirm-modal')).toBeNull();
+      expect(execSpy).not.toHaveBeenCalled();
+
+      // 2. Re-open Restart Node and confirm -> executes audited restart_request
+      fireEvent.click(screen.getByTestId('node-restart-grp-control-runtime'));
+      fireEvent.click(screen.getByTestId('confirm-maintenance-execute-btn'));
+      await waitFor(() => {
+        expect(execSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            actionId: 'restart_request',
+            nodeLabel: 'Control Tower & Services',
+          })
+        );
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('node-maintenance-confirm-modal')).toBeNull();
+      });
+
+      // 3. Click Drain Traffic overlay and confirm -> executes audited maintenance_on
+      fireEvent.click(screen.getByTestId('node-drain-grp-control-runtime'));
+      const drainDialog = screen.getByTestId('node-maintenance-confirm-modal');
+      expect(drainDialog.getAttribute('data-maintenance-action')).toBe('drain');
+      fireEvent.click(screen.getByTestId('confirm-maintenance-execute-btn'));
+      await waitFor(() => {
+        expect(execSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            actionId: 'maintenance_on',
+            nodeLabel: 'Control Tower & Services',
+          })
+        );
+      });
+    } finally {
+      execSpy.mockRestore();
+    }
   });
 
   it('formats relative time', () => {

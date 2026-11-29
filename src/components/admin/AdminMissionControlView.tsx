@@ -5,13 +5,12 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Download,
   ExternalLink,
-  Filter,
   GitBranch,
-  HelpCircle,
   LayoutGrid,
   Orbit,
   Pause,
@@ -19,6 +18,7 @@ import {
   RefreshCw,
   Route,
   Search,
+  SlidersHorizontal,
   Wrench,
   X,
   XCircle,
@@ -31,6 +31,7 @@ import { useAdminOnDemandStore } from '../../stores/useAdminOnDemandStore';
 import { useControlCenterStore } from '../../stores/useControlCenterStore';
 import { usePlatformStore } from '../../stores/usePlatformStore';
 import { adminIncidentService } from '../../services/adminIncidentService';
+import { controlCenterService } from '../../services/controlCenterService';
 import { DataSourceBadge, type DataSourceKind } from '../common/DataSourceBadge';
 import type { AdminAreaStatus } from '../../utils/adminHealthSummary';
 import {
@@ -49,6 +50,11 @@ import {
 } from './graph/RadialOverviewGraphCanvas';
 import { GraphLeafInspector } from './graph/GraphLeafInspector';
 import { NodeLogsModal, type NodeLogsModalTarget } from './graph/NodeLogsModal';
+import {
+  NodeMaintenanceConfirmModal,
+  type EmergencyMaintenanceAction,
+  type NodeMaintenanceTarget,
+} from './graph/NodeMaintenanceConfirmModal';
 
 interface AdminMissionControlViewProps {
   onNavigateTab: (tab: string) => void;
@@ -187,9 +193,17 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
   const [isCanvasExpanded, setIsCanvasExpanded] = useState(false);
   const [overviewLayout, setOverviewLayout] = useState<'radial' | 'swimlane'>('radial');
   const [logModalNode, setLogModalNode] = useState<NodeLogsModalTarget | null>(null);
+  const [pendingMaintenance, setPendingMaintenance] = useState<{
+    node: NodeMaintenanceTarget;
+    action: EmergencyMaintenanceAction;
+  } | null>(null);
 
-  // Power-user popovers & overlays
-  const [openMenu, setOpenMenu] = useState<'none' | 'modules' | 'path' | 'ops'>('none');
+  // বাংলা মন্তব্য: সব সেকেন্ডারি টুল (Modules, Path Trace, Quick Ops & KPIs) একটি ইউনিফাইড ট্যাবড ড্রয়ারে সংগঠিত।
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsTab, setToolsTab] = useState<'modules' | 'path' | 'ops'>('modules');
+  const [alertSeverityFilter, setAlertSeverityFilter] = useState<'all' | 'critical' | 'warning'>('all');
+  const [alertsCollapsed, setAlertsCollapsed] = useState(false);
+  const [showAllAlerts, setShowAllAlerts] = useState(false);
   const [moduleSearch, setModuleSearch] = useState('');
   const [pathStartId, setPathStartId] = useState('');
   const [pathEndId, setPathEndId] = useState('');
@@ -221,12 +235,14 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     }
   }, [graphPath]);
 
-  // Clear path trace & blast radius when switching hierarchy levels
+  // Clear path trace, blast radius & expanded alert list when switching hierarchy levels
   const pathKey = graphPath.join('/');
   useEffect(() => {
     setPathStartId('');
     setPathEndId('');
     setBlastOriginNodeId(null);
+    setAlertSeverityFilter('all');
+    setShowAllAlerts(false);
   }, [pathKey]);
 
   const handleRefreshAll = useCallback(async () => {
@@ -420,8 +436,8 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
         e.preventDefault();
         searchInputRef.current?.focus();
       } else if (e.key === 'Escape') {
-        if (openMenu !== 'none') {
-          setOpenMenu('none');
+        if (toolsOpen) {
+          setToolsOpen(false);
         } else if (selectedNodeId || selectedEdgeId) {
           setSelectedNodeId(null);
           setSelectedEdgeId(null);
@@ -432,7 +448,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openMenu, selectedNodeId, selectedEdgeId, graphPath.length]);
+  }, [toolsOpen, selectedNodeId, selectedEdgeId, graphPath.length]);
 
   const hydrateForNode = useCallback((node: GraphNodeItem) => {
     if (node.hydrateGroup) {
@@ -529,6 +545,71 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     [hydrateForNode]
   );
 
+  // Request confirmation dialog before executing emergency Restart Node or Drain Traffic
+  const handleRequestNodeMaintenance = useCallback(
+    (node: GraphNodeItem, action: EmergencyMaintenanceAction) => {
+      const payloadSvcId =
+        typeof node.payload?.serviceId === 'string' ? node.payload.serviceId : undefined;
+      setPendingMaintenance({
+        action,
+        node: {
+          id: node.id,
+          topologyNodeId: node.topologyNodeId || node.id,
+          title: node.title,
+          subtitle: node.subtitle,
+          status: node.status,
+          statusText: node.statusText,
+          blastRadius: node.blastRadius,
+          entityType: node.entityType,
+          serviceId: payloadSvcId,
+        },
+      });
+    },
+    []
+  );
+
+  const handleRestartNode = useCallback(
+    (node: GraphNodeItem) => handleRequestNodeMaintenance(node, 'restart'),
+    [handleRequestNodeMaintenance]
+  );
+
+  const handleDrainNode = useCallback(
+    (node: GraphNodeItem) => handleRequestNodeMaintenance(node, 'drain'),
+    [handleRequestNodeMaintenance]
+  );
+
+  // Execute audited control-plane emergency action only after explicit modal confirmation
+  const handleConfirmNodeMaintenance = useCallback(
+    async ({
+      node,
+      action,
+      reason,
+    }: {
+      node: NodeMaintenanceTarget;
+      action: EmergencyMaintenanceAction;
+      reason: string;
+    }) => {
+      const actionId = action === 'restart' ? 'restart_request' : 'maintenance_on';
+      if (action === 'restart' && node.entityType === 'service' && node.serviceId) {
+        useAdminStore.getState().rebootService?.(node.serviceId);
+      }
+      const res = await controlCenterService.executeTopologyAction({
+        nodeId: node.topologyNodeId || node.id,
+        nodeLabel: node.title,
+        actionId,
+        reason,
+      });
+      setPendingMaintenance(null);
+      setOpsToast({
+        kind: res.success ? 'ok' : 'err',
+        text:
+          res.message ||
+          `${action === 'restart' ? 'Restart Node' : 'Drain Traffic'} ${res.outcome} for ${node.title}`,
+      });
+    },
+    []
+  );
+
   const handleSelectEdge = useCallback((edge: GraphEdgeItem) => {
     setSelectedNodeId(null);
     setSelectedEdgeId(edge.id);
@@ -560,7 +641,8 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     } else {
       setPathEndId(nodeId);
     }
-    setOpenMenu('path');
+    setToolsTab('path');
+    setToolsOpen(true);
   }, []);
 
   const handleExportGraphJson = useCallback(() => {
@@ -578,7 +660,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     } catch {
       setOpsToast({ kind: 'err', text: 'Unable to export JSON in this environment' });
     }
-    setOpenMenu('none');
+    setToolsOpen(false);
   }, [graphView]);
 
   const selectedNode = useMemo(
@@ -591,13 +673,126 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     [graphView.edges, selectedEdgeId]
   );
 
-  const actionableIssues = useMemo(
-    () =>
-      summary.issues
-        .filter((i) => i.severity !== 'info')
-        .sort((a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical')),
-    [summary.issues]
+  // বাংলা মন্তব্য: বর্তমান গ্রাফ লেভেল (L1/L2/L3) অনুযায়ী Error (Critical) ও Warning — দুটোই একসাথে দেখানোর জন্য ইউনিফাইড অ্যালার্ট তালিকা তৈরি।
+  const levelAlerts = useMemo(() => {
+    interface LevelAlertItem {
+      id: string;
+      severity: 'critical' | 'warning';
+      sourceLabel: string;
+      title: string;
+      detail: string;
+      actionLabel: string;
+      onPrimaryClick: () => void;
+      onActionClick: () => void;
+    }
+
+    const items: LevelAlertItem[] = [];
+    const coveredGroupKeys = new Set<string>();
+
+    if (graphView.level === 1) {
+      for (const issue of summary.issues) {
+        if (issue.severity !== 'critical' && issue.severity !== 'warning') continue;
+        const targetGroupId = ISSUE_AREA_TO_GRAPH_GROUP[issue.area];
+        if (targetGroupId) {
+          coveredGroupKeys.add(`${targetGroupId}:${issue.severity}`);
+        }
+        items.push({
+          id: `issue-${issue.id}`,
+          severity: issue.severity,
+          sourceLabel: issue.area,
+          title: issue.title,
+          detail: issue.detail,
+          actionLabel: issue.actionLabel || 'Fix',
+          onPrimaryClick: () => {
+            if (targetGroupId) {
+              setGraphPath([targetGroupId]);
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
+            }
+          },
+          onActionClick: () => onNavigateTab(issue.targetTab),
+        });
+      }
+    }
+
+    // Current-level Error & Warning nodes (surfaces L1 warnings/errors not in summary.issues AND all L2/L3 node alerts)
+    for (const node of graphView.nodes) {
+      if (node.isExternalBridge) continue;
+      if (node.status !== 'error' && node.status !== 'warning') continue;
+      const severity: 'critical' | 'warning' = node.status === 'error' ? 'critical' : 'warning';
+      if (graphView.level === 1 && coveredGroupKeys.has(`${node.id}:${severity}`)) continue;
+      items.push({
+        id: `node-${node.id}`,
+        severity,
+        sourceLabel: `L${graphView.level} node`,
+        title: node.title,
+        detail: `${node.statusText} · ${node.summaryLine}`,
+        actionLabel: node.canDrillDown ? 'Drill In' : 'Show Logs',
+        onPrimaryClick: () => handleSelectNodeOnCanvas(node),
+        onActionClick: () => {
+          if (node.canDrillDown) {
+            handleDrillIntoNode(node);
+          } else {
+            handleShowNodeLogs(node);
+          }
+        },
+      });
+    }
+
+    // Current-level Broken (Red) or Degraded (Amber) interconnections
+    for (const edge of graphView.edges) {
+      if (edge.health !== 'error' && edge.health !== 'warning') continue;
+      const severity: 'critical' | 'warning' = edge.health === 'error' ? 'critical' : 'warning';
+      items.push({
+        id: `edge-${edge.id}`,
+        severity,
+        sourceLabel: 'link',
+        title: `${edge.label} (${edge.kind})`,
+        detail: edge.problemReason || edge.metricText || 'Degraded interconnection',
+        actionLabel: 'Inspect Link',
+        onPrimaryClick: () => handleSelectEdge(edge),
+        onActionClick: () => handleSelectEdge(edge),
+      });
+    }
+
+    return items.sort(
+      (a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical')
+    );
+  }, [
+    graphView.level,
+    graphView.nodes,
+    graphView.edges,
+    summary.issues,
+    onNavigateTab,
+    handleSelectNodeOnCanvas,
+    handleDrillIntoNode,
+    handleShowNodeLogs,
+    handleSelectEdge,
+  ]);
+
+  const alertCounts = useMemo(
+    () => ({
+      all: levelAlerts.length,
+      critical: levelAlerts.filter((a) => a.severity === 'critical').length,
+      warning: levelAlerts.filter((a) => a.severity === 'warning').length,
+    }),
+    [levelAlerts]
   );
+
+  const visibleAlerts = useMemo(() => {
+    const filtered =
+      alertSeverityFilter === 'all'
+        ? levelAlerts
+        : levelAlerts.filter((a) => a.severity === alertSeverityFilter);
+    return showAllAlerts ? filtered : filtered.slice(0, 4);
+  }, [levelAlerts, alertSeverityFilter, showAllAlerts]);
+
+  const filteredAlertTotal =
+    alertSeverityFilter === 'all'
+      ? alertCounts.all
+      : alertSeverityFilter === 'critical'
+        ? alertCounts.critical
+        : alertCounts.warning;
 
   const brokenEdgesCount = graphView.stats.brokenEdges;
   const totalModuleCount = useMemo(
@@ -605,185 +800,213 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
     []
   );
 
+  const handleStatusFilterChange = useCallback((next: GraphStatusFilter) => {
+    setStatusFilter(next);
+    if (next !== 'all') setIssuesOnly(false);
+  }, []);
+
+  const handleToggleIssuesOnly = useCallback(() => {
+    setIssuesOnly((v) => !v);
+    setStatusFilter('all');
+  }, []);
+
+  const hasActiveToolIndicator = Boolean(autoPoll || (pathStartId && pathEndId));
+
   return (
     <div
       data-testid="admin-mission-control"
-      className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3"
+      className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-2.5"
     >
-      <div className="max-w-[1680px] mx-auto space-y-2.5">
-        {/* Compact Attention Strip — rendered ONLY when real critical/warning issues exist */}
-        {!isCanvasExpanded && actionableIssues.length > 0 && (
+      <div className="max-w-[1680px] mx-auto space-y-2">
+        {/* Level-Wise Errors & Warnings Strip — shows BOTH Critical Errors (Red) and Warnings (Amber) for current level */}
+        {!isCanvasExpanded && levelAlerts.length > 0 && (
           <section
-            aria-label="Needs immediate attention"
-            className="rounded-xl border border-red-500/35 bg-red-500/5 px-3.5 py-2"
+            data-testid="top-alerts-strip"
+            aria-label="Level errors and warnings"
+            className={`rounded-xl border px-3 py-1.5 transition-colors ${
+              alertCounts.critical > 0
+                ? 'border-red-500/35 bg-red-500/[0.04]'
+                : 'border-amber-500/35 bg-amber-500/[0.04]'
+            }`}
           >
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-red-700 dark:text-red-300">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Needs Attention ({actionableIssues.length})</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 mr-1 ${
+                    alertCounts.critical > 0
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>L{graphView.level} Alerts</span>
+                </span>
+
+                <button
+                  type="button"
+                  data-testid="alert-filter-all"
+                  aria-pressed={alertSeverityFilter === 'all'}
+                  onClick={() => setAlertSeverityFilter('all')}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    alertSeverityFilter === 'all'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  All ({alertCounts.all})
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="alert-filter-critical"
+                  aria-pressed={alertSeverityFilter === 'critical'}
+                  onClick={() => setAlertSeverityFilter('critical')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    alertSeverityFilter === 'critical'
+                      ? 'bg-red-600 text-white font-semibold'
+                      : alertCounts.critical > 0
+                        ? 'text-red-700 dark:text-red-300 hover:bg-red-500/15'
+                        : 'text-slate-400 hover:bg-slate-800/50'
+                  }`}
+                >
+                  <XCircle className="w-3 h-3 shrink-0" />
+                  <span>Errors ({alertCounts.critical})</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="alert-filter-warning"
+                  aria-pressed={alertSeverityFilter === 'warning'}
+                  onClick={() => setAlertSeverityFilter('warning')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    alertSeverityFilter === 'warning'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : alertCounts.warning > 0
+                        ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                        : 'text-slate-400 hover:bg-slate-800/50'
+                  }`}
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" />
+                  <span>Warnings ({alertCounts.warning})</span>
+                </button>
               </div>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                Click issue to drill into group or jump straight to fix
-              </span>
-            </div>
-            <ul data-testid="admin-issue-list" className="divide-y divide-red-500/15">
-              {actionableIssues.slice(0, 3).map((issue) => {
-                const targetGroupId = ISSUE_AREA_TO_GRAPH_GROUP[issue.area];
-                return (
-                  <li
-                    key={issue.id}
-                    className="py-1 flex items-center justify-between gap-3 text-xs"
+
+              <div className="flex items-center gap-1.5">
+                {brokenEdgesCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="broken-edges-pill"
+                    onClick={handleJumpToBrokenEdge}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-red-500/15 border border-red-500/45 text-red-700 dark:text-red-300 hover:bg-red-500/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
+                    <GitBranch className="w-3 h-3 text-red-500" />
+                    <span>
+                      {brokenEdgesCount} Red Link{brokenEdgesCount > 1 ? 's' : ''}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="toggle-alerts-strip"
+                  aria-expanded={!alertsCollapsed}
+                  onClick={() => setAlertsCollapsed((c) => !c)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  title={alertsCollapsed ? 'Expand alerts list' : 'Collapse alerts list'}
+                >
+                  {alertsCollapsed ? (
+                    <>
+                      <span>Show</span>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      <span>Hide</span>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {!alertsCollapsed && (
+              <>
+                {visibleAlerts.length === 0 ? (
+                  <div className="py-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    No {alertSeverityFilter === 'critical' ? 'critical errors' : 'warnings'} at L{graphView.level}.
+                  </div>
+                ) : (
+                  <ul
+                    data-testid="admin-issue-list"
+                    className="mt-1 divide-y divide-slate-200/60 dark:divide-slate-800/70"
+                  >
+                    {visibleAlerts.map((item) => {
+                      const isCrit = item.severity === 'critical';
+                      return (
+                        <li
+                          key={item.id}
+                          data-alert-severity={item.severity}
+                          className="py-1 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={item.onPrimaryClick}
+                            className="min-w-0 flex-1 text-left flex items-center gap-2 hover:underline cursor-pointer"
+                          >
+                            <span
+                              className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold uppercase tracking-wide shrink-0 ${
+                                isCrit
+                                  ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {isCrit ? 'ERROR' : 'WARN'}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </span>
+                            <span className="hidden md:inline text-slate-500 dark:text-slate-400 truncate">
+                              · {item.detail}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={item.onActionClick}
+                            className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                              isCrit
+                                ? 'bg-red-600 hover:bg-red-500 text-white'
+                                : 'bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/45 text-amber-800 dark:text-amber-200'
+                            }`}
+                          >
+                            {item.actionLabel}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {filteredAlertTotal > 4 && (
+                  <div className="pt-1 flex justify-end">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (targetGroupId) {
-                          setGraphPath([targetGroupId]);
-                          setSelectedNodeId(null);
-                          setSelectedEdgeId(null);
-                        }
-                      }}
-                      className="min-w-0 flex-1 text-left flex items-center gap-2 hover:underline cursor-pointer"
+                      onClick={() => setShowAllAlerts((v) => !v)}
+                      className="text-[11px] font-mono text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                     >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          issue.severity === 'critical' ? 'bg-red-500' : 'bg-amber-500'
-                        }`}
-                      />
-                      <span className="font-semibold text-slate-900 dark:text-white truncate">
-                        {issue.title}
-                      </span>
-                      <span className="hidden md:inline text-slate-500 dark:text-slate-400 truncate">
-                        · {issue.detail}
-                      </span>
+                      {showAllAlerts ? 'Show fewer' : `Show all ${filteredAlertTotal} alerts`}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateTab(issue.targetTab)}
-                      className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {issue.actionLabel || 'Fix'}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                  </div>
+                )}
+              </>
+            )}
           </section>
         )}
 
-        {/* Clickable Live KPI Telemetry Ribbon (Jump straight into any domain) */}
-        {!isCanvasExpanded && (
-          <div
-            data-testid="graph-kpi-ribbon"
-            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"
-          >
-            <button
-              type="button"
-              onClick={() => setGraphPath(['grp-control-runtime'])}
-              className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] hover:border-sky-500/60 transition-colors"
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                Services
-              </div>
-              <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {kpiMetrics.services}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGraphPath(['grp-users'])}
-              className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] hover:border-sky-500/60 transition-colors"
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                Users · MRR
-              </div>
-              <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                {kpiMetrics.customers} · {kpiMetrics.mrr}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGraphPath(['grp-ai-vault'])}
-              className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] hover:border-sky-500/60 transition-colors"
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                AI Provider Keys
-              </div>
-              <div
-                className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
-                  kpiMetrics.keysBad
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-slate-900 dark:text-slate-100'
-                }`}
-              >
-                {kpiMetrics.keys}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGraphPath(['grp-agents-queue'])}
-              className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] hover:border-sky-500/60 transition-colors"
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                Workers · DLQ
-              </div>
-              <div
-                className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
-                  kpiMetrics.failedDlq > 0
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-slate-900 dark:text-slate-100'
-                }`}
-              >
-                {kpiMetrics.workers} · {kpiMetrics.failedDlq} DLQ
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGraphPath(['grp-data-ops'])}
-              className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] hover:border-sky-500/60 transition-colors"
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                Open Incidents
-              </div>
-              <div
-                className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
-                  kpiMetrics.openInc > 0
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {kpiMetrics.openInc} open
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={brokenEdgesCount > 0 ? handleJumpToBrokenEdge : undefined}
-              className={`text-left px-3 py-2 rounded-lg border transition-colors ${
-                brokenEdgesCount > 0
-                  ? 'border-red-500/50 bg-red-500/10 hover:bg-red-500/15'
-                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222]'
-              }`}
-            >
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Interconnections
-              </div>
-              <div
-                className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
-                  brokenEdgesCount > 0
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {brokenEdgesCount > 0 ? `${brokenEdgesCount} Red Faults` : 'All Clear'}
-              </div>
-            </button>
-          </div>
-        )}
-
-        {/* Top Graph Command Bar */}
-        <header className="relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] px-3.5 py-2.5 space-y-2">
+        {/* Slim Single-Row Graph Command Bar — Clean & Focused */}
+        <header className="relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1222] px-3 py-2 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Left: Back + Breadcrumb + Level + Status */}
+            {/* Left: Back + Breadcrumbs + Level + Overall Health */}
             <div className="flex items-center gap-2 min-w-0 flex-wrap">
               {graphPath.length > 0 && (
                 <button
@@ -794,7 +1017,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                     setSelectedNodeId(null);
                     setSelectedEdgeId(null);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back
@@ -819,7 +1042,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                           setSelectedNodeId(null);
                           setSelectedEdgeId(null);
                         }}
-                        className={`px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 transition-colors ${
+                        className={`px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                           isLast
                             ? 'font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -834,7 +1057,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
 
               <span
                 data-testid="graph-level-badge"
-                className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 whitespace-nowrap shrink-0"
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 whitespace-nowrap shrink-0"
               >
                 L{graphView.level}/3
               </span>
@@ -852,104 +1075,15 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                   ageMs={lastRefreshedAt ? Date.now() - lastRefreshedAt : undefined}
                   reason="Live admin store telemetry"
                 />
-                <span className="hidden xl:inline text-[11px] font-mono text-slate-400">
-                  · {formatRelativeTime(lastRefreshedAt)}
+                <span className="hidden xl:inline text-[11px] font-mono tabular-nums text-slate-400">
+                  · {graphView.stats.totalNodes} nodes · {graphView.edges.length} links ·{' '}
+                  {formatRelativeTime(lastRefreshedAt)}
                 </span>
               </div>
             </div>
 
-            {/* Right: Overview Layout Switcher + Red Links + Path Tracer + All Modules + Quick Ops + Search + Poll + Refresh */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {graphView.level === 1 && (
-                <div
-                  data-testid="overview-layout-switcher"
-                  role="group"
-                  aria-label="Overview layout mode"
-                  className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
-                >
-                  <button
-                    type="button"
-                    data-testid="layout-mode-radial"
-                    aria-pressed={overviewLayout === 'radial'}
-                    onClick={() => setOverviewLayout('radial')}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors ${
-                      overviewLayout === 'radial'
-                        ? 'bg-violet-600 text-white font-semibold'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Radial Hub
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="layout-mode-swimlane"
-                    aria-pressed={overviewLayout === 'swimlane'}
-                    onClick={() => setOverviewLayout('swimlane')}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors ${
-                      overviewLayout === 'swimlane'
-                        ? 'bg-sky-600 text-white font-semibold'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Swimlane
-                  </button>
-                </div>
-              )}
-
-              {brokenEdgesCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="broken-edges-pill"
-                  onClick={handleJumpToBrokenEdge}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-red-500/15 border border-red-500/50 text-red-600 dark:text-red-300 hover:bg-red-500/25 whitespace-nowrap shrink-0"
-                >
-                  <GitBranch className="w-3.5 h-3.5 text-red-500" />
-                  {brokenEdgesCount} Red Link{brokenEdgesCount > 1 ? 's' : ''}
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-testid="open-path-tracer-btn"
-                onClick={() => setOpenMenu((m) => (m === 'path' ? 'none' : 'path'))}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
-                  openMenu === 'path' || (pathStartId && pathEndId)
-                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Route className="w-3.5 h-3.5" />
-                Path Trace
-              </button>
-
-              <button
-                type="button"
-                data-testid="open-all-modules-btn"
-                onClick={() => setOpenMenu((m) => (m === 'modules' ? 'none' : 'modules'))}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
-                  openMenu === 'modules'
-                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                All Modules ({totalModuleCount})
-              </button>
-
-              <button
-                type="button"
-                data-testid="open-quick-ops-btn"
-                onClick={() => setOpenMenu((m) => (m === 'ops' ? 'none' : 'ops'))}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
-                  openMenu === 'ops'
-                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                Quick Ops
-              </button>
-
+            {/* Right: Only 4 Clean Controls — Search, Layout Toggle (L1), Unified Tools Drawer, Refresh */}
+            <div className="flex items-center gap-1.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -959,7 +1093,7 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search (/)…"
                   data-testid="graph-search-input"
-                  className="w-36 sm:w-44 pl-8 pr-6 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-500"
+                  className="w-36 sm:w-48 pl-8 pr-6 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-500"
                 />
                 {searchQuery && (
                   <button
@@ -973,19 +1107,59 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                 )}
               </div>
 
+              <div
+                data-testid="overview-layout-switcher"
+                role="group"
+                aria-label="Graph layout mode"
+                className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  data-testid="layout-mode-radial"
+                  aria-pressed={overviewLayout === 'radial'}
+                  onClick={() => setOverviewLayout('radial')}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    overviewLayout === 'radial'
+                      ? 'bg-sky-600 text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Radial Hub
+                </button>
+                <button
+                  type="button"
+                  data-testid="layout-mode-swimlane"
+                  aria-pressed={overviewLayout === 'swimlane'}
+                  onClick={() => setOverviewLayout('swimlane')}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    overviewLayout === 'swimlane'
+                      ? 'bg-sky-600 text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Swimlane
+                </button>
+              </div>
+
               <button
                 type="button"
-                data-testid="mission-autopoll-toggle"
-                aria-pressed={autoPoll}
-                onClick={() => setAutoPoll((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
-                  autoPoll
+                data-testid="open-tools-menu-btn"
+                aria-expanded={toolsOpen}
+                onClick={() => setToolsOpen((v) => !v)}
+                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  toolsOpen
                     ? 'bg-sky-500/15 border-sky-500/50 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                {autoPoll ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                <span>30s</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Tools</span>
+                {hasActiveToolIndicator && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-sky-400"
+                    title="Auto-poll or Path Trace active"
+                  />
+                )}
               </button>
 
               <button
@@ -995,346 +1169,428 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                 disabled={isRefreshing}
                 aria-label="Refresh live telemetry"
                 title="Refresh live telemetry"
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
 
-          {/* Second Row: Health Status Icon Filter Bar (All / Healthy / Warning / Critical / Unverified) + Issues Only */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+          {/* Unified Organized Tools Drawer (Modules | Path Trace | Ops & Telemetry) */}
+          {toolsOpen && (
             <div
-              data-testid="graph-status-filter-bar"
-              className="flex items-center gap-1.5 flex-wrap"
+              data-testid="graph-tools-drawer"
+              className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5"
             >
-              {(
-                [
-                  {
-                    id: 'all' as GraphStatusFilter,
-                    label: `All (${statusCounts.all})`,
-                    icon: null,
-                    activeCls: 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-transparent',
-                  },
-                  {
-                    id: 'healthy' as GraphStatusFilter,
-                    label: `Healthy (${statusCounts.healthy})`,
-                    icon: CheckCircle2,
-                    iconCls: 'text-emerald-500',
-                    activeCls: 'bg-emerald-500/15 border-emerald-500/60 text-emerald-700 dark:text-emerald-300',
-                  },
-                  {
-                    id: 'warning' as GraphStatusFilter,
-                    label: `Warning (${statusCounts.warning})`,
-                    icon: AlertCircle,
-                    iconCls: 'text-yellow-500',
-                    activeCls: 'bg-yellow-500/15 border-yellow-500/60 text-yellow-700 dark:text-yellow-300',
-                  },
-                  {
-                    id: 'error' as GraphStatusFilter,
-                    label: `Critical (${statusCounts.error})`,
-                    icon: XCircle,
-                    iconCls: 'text-red-500',
-                    activeCls: 'bg-red-500/15 border-red-500/60 text-red-700 dark:text-red-300',
-                  },
-                  {
-                    id: 'unknown' as GraphStatusFilter,
-                    label: `Unverified (${statusCounts.unknown})`,
-                    icon: HelpCircle,
-                    iconCls: 'text-slate-400',
-                    activeCls: 'bg-slate-500/15 border-slate-500/60 text-slate-700 dark:text-slate-300',
-                  },
-                ] as const
-              ).map((item) => {
-                const Icon = item.icon;
-                const active = statusFilter === item.id;
-                return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div role="tablist" aria-label="Graph tools" className="flex items-center gap-1">
                   <button
-                    key={item.id}
                     type="button"
-                    data-testid={`status-filter-${item.id}`}
-                    aria-pressed={active}
-                    onClick={() => {
-                      setStatusFilter(item.id);
-                      if (item.id !== 'all') setIssuesOnly(false);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono border whitespace-nowrap shrink-0 transition-colors ${
-                      active
-                        ? item.activeCls
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                    role="tab"
+                    data-testid="tools-tab-modules"
+                    aria-selected={toolsTab === 'modules'}
+                    onClick={() => setToolsTab('modules')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      toolsTab === 'modules'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
                     }`}
                   >
-                    {Icon && <Icon className={`w-3.5 h-3.5 ${item.iconCls}`} />}
-                    {item.label}
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>All Modules ({totalModuleCount})</span>
                   </button>
-                );
-              })}
-
-              <button
-                type="button"
-                data-testid="graph-issues-only-toggle"
-                aria-pressed={issuesOnly}
-                onClick={() => {
-                  setIssuesOnly((v) => !v);
-                  setStatusFilter('all');
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border whitespace-nowrap shrink-0 transition-colors ${
-                  issuesOnly
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <Filter className="w-3 h-3" />
-                Issues only
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span className="hidden md:inline truncate max-w-md">{graphView.subtitle}</span>
-              <span className="tabular-nums whitespace-nowrap shrink-0">
-                {graphView.stats.totalNodes} nodes · {graphView.edges.length} links
-              </span>
-            </div>
-          </div>
-
-          {/* Popover 1: Path Tracer Panel */}
-          {openMenu === 'path' && (
-            <div
-              data-testid="path-tracer-panel"
-              className="mt-2 p-3 rounded-lg border border-sky-500/40 bg-slate-50 dark:bg-slate-900/95 flex flex-wrap items-center gap-2 text-xs"
-            >
-              <span className="font-mono font-semibold text-sky-600 dark:text-sky-400 uppercase text-[11px]">
-                Shortest Dependency Path:
-              </span>
-              <select
-                aria-label="Path start node"
-                data-testid="path-start-select"
-                value={pathStartId}
-                onChange={(e) => {
-                  setBlastOriginNodeId(null);
-                  setPathStartId(e.target.value);
-                }}
-                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">From node…</option>
-                {graphView.nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.title}
-                  </option>
-                ))}
-              </select>
-              <span className="text-slate-400">→</span>
-              <select
-                aria-label="Path end node"
-                data-testid="path-end-select"
-                value={pathEndId}
-                onChange={(e) => {
-                  setBlastOriginNodeId(null);
-                  setPathEndId(e.target.value);
-                }}
-                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">To node…</option>
-                {graphView.nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.title}
-                  </option>
-                ))}
-              </select>
-              {(pathStartId || pathEndId) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPathStartId('');
-                    setPathEndId('');
-                  }}
-                  className="px-2 py-1 rounded text-[11px] font-mono border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800"
-                >
-                  Clear Path
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setOpenMenu('none')}
-                className="ml-auto p-1 text-slate-400 hover:text-slate-200"
-                aria-label="Close path tracer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Popover 2: All 26 Admin Modules Quick-Jump Directory */}
-          {openMenu === 'modules' && (
-            <div
-              data-testid="all-modules-panel"
-              className="mt-2 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#080f1e] space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <LayoutGrid className="w-4 h-4 text-sky-500" />
-                  <span className="text-xs font-bold text-slate-900 dark:text-white">
-                    All Admin Modules ({totalModuleCount})
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Click &ldquo;In Graph&rdquo; to focus inside this map or &ldquo;Full View&rdquo; to open editor
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="search"
-                    value={moduleSearch}
-                    onChange={(e) => setModuleSearch(e.target.value)}
-                    placeholder="Filter modules…"
-                    className="w-40 px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
                   <button
                     type="button"
-                    onClick={() => setOpenMenu('none')}
-                    className="p-1 text-slate-400 hover:text-slate-200"
-                    aria-label="Close all modules directory"
+                    role="tab"
+                    data-testid="tools-tab-path"
+                    aria-selected={toolsTab === 'path'}
+                    onClick={() => setToolsTab('path')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      toolsTab === 'path'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
+                    }`}
                   >
-                    <X className="w-4 h-4" />
+                    <Route className="w-3.5 h-3.5" />
+                    <span>Path Trace</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="tools-tab-ops"
+                    aria-selected={toolsTab === 'ops'}
+                    onClick={() => setToolsTab('ops')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      toolsTab === 'ops'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Ops &amp; Telemetry</span>
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setToolsOpen(false)}
+                  aria-label="Close tools drawer"
+                  className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 max-h-[340px] overflow-y-auto pr-1">
-                {ADMIN_PRIMARY_GROUPS.map((group) => {
-                  const q = moduleSearch.trim().toLowerCase();
-                  const tabs = group.childTabs.filter((t) =>
-                    !q || `${t.label} ${t.subtitle} ${t.tabId}`.toLowerCase().includes(q)
-                  );
-                  if (tabs.length === 0) return null;
-                  return (
-                    <div
-                      key={group.id}
-                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] p-2.5 space-y-1.5"
+              {/* Tab 1: All Modules Quick-Jump Directory */}
+              {toolsTab === 'modules' && (
+                <div
+                  data-testid="all-modules-panel"
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080f1e] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Click any module to focus it in the topology graph, or click the external icon for its full editor view.
+                    </span>
+                    <input
+                      type="search"
+                      value={moduleSearch}
+                      onChange={(e) => setModuleSearch(e.target.value)}
+                      placeholder="Filter modules…"
+                      className="w-44 px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
+                    {ADMIN_PRIMARY_GROUPS.map((group) => {
+                      const q = moduleSearch.trim().toLowerCase();
+                      const tabs = group.childTabs.filter(
+                        (t) =>
+                          !q || `${t.label} ${t.subtitle} ${t.tabId}`.toLowerCase().includes(q)
+                      );
+                      if (tabs.length === 0) return null;
+                      return (
+                        <div
+                          key={group.id}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] p-2.5 space-y-1.5"
+                        >
+                          <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                            {group.shortLabel}
+                          </div>
+                          <div className="space-y-0.5">
+                            {tabs.map((tab) => {
+                              const targetPath = TAB_TO_GRAPH_PATH[tab.tabId];
+                              return (
+                                <div
+                                  key={tab.tabId}
+                                  className="flex items-center justify-between gap-1.5 py-1 px-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (targetPath) {
+                                        setGraphPath(targetPath);
+                                        setSelectedNodeId(null);
+                                        setSelectedEdgeId(null);
+                                      } else {
+                                        onNavigateTab(tab.tabId);
+                                      }
+                                      setToolsOpen(false);
+                                    }}
+                                    className="min-w-0 flex-1 text-left cursor-pointer"
+                                  >
+                                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                                      {tab.label}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                      {tab.subtitle}
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={`Open full ${tab.label} view`}
+                                    onClick={() => {
+                                      onNavigateTab(tab.tabId);
+                                      setToolsOpen(false);
+                                    }}
+                                    className="p-1 rounded text-slate-400 hover:text-sky-500 hover:bg-sky-500/10 shrink-0 cursor-pointer"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 2: Shortest Dependency Path Tracer */}
+              {toolsTab === 'path' && (
+                <div
+                  data-testid="path-tracer-panel"
+                  className="p-3 rounded-xl border border-sky-500/35 bg-slate-50 dark:bg-[#080f1e] flex flex-wrap items-center gap-2 text-xs"
+                >
+                  <span className="font-mono font-semibold text-sky-600 dark:text-sky-400 uppercase text-[11px]">
+                    Shortest Dependency Path:
+                  </span>
+                  <select
+                    aria-label="Path start node"
+                    data-testid="path-start-select"
+                    value={pathStartId}
+                    onChange={(e) => {
+                      setBlastOriginNodeId(null);
+                      setPathStartId(e.target.value);
+                    }}
+                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="">From node…</option>
+                    {graphView.nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.title}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-slate-400">→</span>
+                  <select
+                    aria-label="Path end node"
+                    data-testid="path-end-select"
+                    value={pathEndId}
+                    onChange={(e) => {
+                      setBlastOriginNodeId(null);
+                      setPathEndId(e.target.value);
+                    }}
+                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="">To node…</option>
+                    {graphView.nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.title}
+                      </option>
+                    ))}
+                  </select>
+                  {(pathStartId || pathEndId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPathStartId('');
+                        setPathEndId('');
+                      }}
+                      className="px-2 py-1 rounded text-[11px] font-mono border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
                     >
-                      <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                        {group.shortLabel}
-                      </div>
-                      <div className="space-y-1">
-                        {tabs.map((tab) => {
-                          const targetPath = TAB_TO_GRAPH_PATH[tab.tabId];
-                          return (
-                            <div
-                              key={tab.tabId}
-                              className="flex items-center justify-between gap-1.5 py-1 px-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800/70"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (targetPath) {
-                                    setGraphPath(targetPath);
-                                    setSelectedNodeId(null);
-                                    setSelectedEdgeId(null);
-                                    setOpenMenu('none');
-                                  } else {
-                                    onNavigateTab(tab.tabId);
-                                    setOpenMenu('none');
-                                  }
-                                }}
-                                className="min-w-0 flex-1 text-left"
-                              >
-                                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                                  {tab.label}
-                                </div>
-                                <div className="text-[10px] text-slate-500 truncate">
-                                  {tab.subtitle}
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                title={`Open full ${tab.label} view`}
-                                onClick={() => {
-                                  onNavigateTab(tab.tabId);
-                                  setOpenMenu('none');
-                                }}
-                                className="p-1 rounded text-slate-400 hover:text-sky-500 hover:bg-sky-500/10 shrink-0"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                      Clear Path
+                    </button>
+                  )}
+                </div>
+              )}
 
-          {/* Popover 3: Global Quick Ops Actions */}
-          {openMenu === 'ops' && (
-            <div
-              data-testid="quick-ops-panel"
-              className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#080f1e] flex flex-wrap items-center gap-2 text-xs"
-            >
-              <button
-                type="button"
-                onClick={async () => {
-                  setOpenMenu('none');
-                  await probeCluster();
-                  await handleRefreshAll();
-                  setOpsToast({ kind: 'ok', text: 'Cluster health probe finished' });
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Probe All Services
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  retryAllDlq();
-                  setOpenMenu('none');
-                  setOpsToast({ kind: 'ok', text: 'Re-queued all failed DLQ jobs' });
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/50 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 font-medium whitespace-nowrap shrink-0"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                Retry All DLQ ({kpiMetrics.failedDlq})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  runParitySync();
-                  setOpenMenu('none');
-                  setOpsToast({ kind: 'ok', text: 'Schema parity sync triggered' });
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 font-medium whitespace-nowrap shrink-0"
-              >
-                Sync Schema Parity
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigateTab('architecture-map');
-                  setOpenMenu('none');
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 font-medium whitespace-nowrap shrink-0"
-              >
-                <Orbit className="w-3.5 h-3.5" />
-                Planetary Topology Map
-              </button>
-              <button
-                type="button"
-                onClick={handleExportGraphJson}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 font-medium whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export Snapshot JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpenMenu('none')}
-                className="ml-auto p-1 text-slate-400 hover:text-slate-200"
-                aria-label="Close quick ops"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              {/* Tab 3: Live KPI Telemetry + Global Quick Ops + Auto-Poll */}
+              {toolsTab === 'ops' && (
+                <div
+                  data-testid="quick-ops-panel"
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080f1e] space-y-3"
+                >
+                  {/* Live KPI Summary Tiles (Click any tile to jump into that group) */}
+                  <div
+                    data-testid="graph-kpi-ribbon"
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGraphPath(['grp-control-runtime']);
+                        setToolsOpen(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] hover:border-sky-500/60 transition-colors cursor-pointer"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                        Services
+                      </div>
+                      <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {kpiMetrics.services}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGraphPath(['grp-users']);
+                        setToolsOpen(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] hover:border-sky-500/60 transition-colors cursor-pointer"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                        Users · MRR
+                      </div>
+                      <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {kpiMetrics.customers} · {kpiMetrics.mrr}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGraphPath(['grp-ai-vault']);
+                        setToolsOpen(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] hover:border-sky-500/60 transition-colors cursor-pointer"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                        AI Keys
+                      </div>
+                      <div
+                        className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
+                          kpiMetrics.keysBad
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {kpiMetrics.keys}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGraphPath(['grp-agents-queue']);
+                        setToolsOpen(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] hover:border-sky-500/60 transition-colors cursor-pointer"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                        Workers · DLQ
+                      </div>
+                      <div
+                        className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
+                          kpiMetrics.failedDlq > 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {kpiMetrics.workers} · {kpiMetrics.failedDlq} DLQ
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGraphPath(['grp-data-ops']);
+                        setToolsOpen(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629] hover:border-sky-500/60 transition-colors cursor-pointer"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                        Incidents
+                      </div>
+                      <div
+                        className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
+                          kpiMetrics.openInc > 0
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {kpiMetrics.openInc} open
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (brokenEdgesCount > 0) handleJumpToBrokenEdge();
+                        setToolsOpen(false);
+                      }}
+                      className={`text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                        brokenEdgesCount > 0
+                          ? 'border-red-500/50 bg-red-500/10 hover:bg-red-500/15'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1629]'
+                      }`}
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Links
+                      </div>
+                      <div
+                        className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
+                          brokenEdgesCount > 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {brokenEdgesCount > 0 ? `${brokenEdgesCount} Red Faults` : 'All Clear'}
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Quick Ops Action Bar */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      data-testid="mission-autopoll-toggle"
+                      aria-pressed={autoPoll}
+                      onClick={() => setAutoPoll((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        autoPoll
+                          ? 'bg-sky-500/15 border-sky-500/50 text-sky-700 dark:text-sky-300'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {autoPoll ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      <span>Auto-Poll 30s</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setToolsOpen(false);
+                        await probeCluster();
+                        await handleRefreshAll();
+                        setOpsToast({ kind: 'ok', text: 'Cluster health probe finished' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Probe All Services
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        retryAllDlq();
+                        setToolsOpen(false);
+                        setOpsToast({ kind: 'ok', text: 'Re-queued all failed DLQ jobs' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/50 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Retry All DLQ ({kpiMetrics.failedDlq})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        runParitySync();
+                        setToolsOpen(false);
+                        setOpsToast({ kind: 'ok', text: 'Schema parity sync triggered' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Sync Schema Parity
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onNavigateTab('architecture-map');
+                        setToolsOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Orbit className="w-3.5 h-3.5" />
+                      Planetary Map
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportGraphJson}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export JSON
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1348,17 +1604,20 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
           )}
         </header>
 
-        {/* Main Split Viewport: Central Radial Hub Overview (L1) or 4-Level Swimlane Canvas + Inspector */}
+        {/* Main Split Viewport: Universal Round-Orb Radial Hub (L1/L2/L3) or Swimlane Canvas + Inspector */}
         <div className="flex flex-col lg:flex-row gap-3 items-stretch">
-          {graphView.level === 1 && overviewLayout === 'radial' ? (
+          {overviewLayout === 'radial' ? (
             <RadialOverviewGraphCanvas
               view={graphView}
-              subGroupBranches={radialSubGroupBranches}
+              subGroupBranches={graphView.level === 1 ? radialSubGroupBranches : []}
               selectedNodeId={selectedNodeId}
               selectedEdgeId={selectedEdgeId}
               searchQuery={searchQuery}
               issuesOnly={issuesOnly}
               statusFilter={statusFilter}
+              statusCounts={statusCounts}
+              onStatusFilterChange={handleStatusFilterChange}
+              onToggleIssuesOnly={handleToggleIssuesOnly}
               highlightedNodeIds={highlightState.nodeIds}
               highlightedEdgeIds={highlightState.edgeIds}
               highlightModeLabel={highlightState.label}
@@ -1373,6 +1632,8 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
               onJumpToSubGroup={handleJumpToSubGroupFromOverview}
               onInspectNode={handleInspectNode}
               onShowNodeLogs={handleShowNodeLogs}
+              onRestartNode={handleRestartNode}
+              onDrainNode={handleDrainNode}
               onSelectEdge={handleSelectEdge}
               onClearSelection={handleClearSelection}
             />
@@ -1384,6 +1645,9 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
               searchQuery={searchQuery}
               issuesOnly={issuesOnly}
               statusFilter={statusFilter}
+              statusCounts={statusCounts}
+              onStatusFilterChange={handleStatusFilterChange}
+              onToggleIssuesOnly={handleToggleIssuesOnly}
               highlightedNodeIds={highlightState.nodeIds}
               highlightedEdgeIds={highlightState.edgeIds}
               highlightModeLabel={highlightState.label}
@@ -1397,6 +1661,8 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
               onSelectNode={handleSelectNodeOnCanvas}
               onInspectNode={handleInspectNode}
               onShowNodeLogs={handleShowNodeLogs}
+              onRestartNode={handleRestartNode}
+              onDrainNode={handleDrainNode}
               onSelectEdge={handleSelectEdge}
               onClearSelection={handleClearSelection}
             />
@@ -1427,6 +1693,13 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
           onClose={() => setLogModalNode(null)}
           onRefresh={handleRefreshAll}
           onOpenFullView={onNavigateTab}
+        />
+
+        {/* Emergency Maintenance Confirmation Dialog (Restart Node / Drain Traffic) */}
+        <NodeMaintenanceConfirmModal
+          pending={pendingMaintenance}
+          onCancel={() => setPendingMaintenance(null)}
+          onConfirm={handleConfirmNodeMaintenance}
         />
       </div>
     </div>
