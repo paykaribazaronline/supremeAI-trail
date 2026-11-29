@@ -1,9 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   Cpu,
+  Pause,
+  Play,
+  RefreshCw,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import { useAdminStore } from '../../stores/useAdminStore';
 import { useAdminHealthStore } from '../../stores/useAdminHealthStore';
 import { useAdminInspectorStore } from '../../stores/useAdminInspectorStore';
 import { useControlCenterStore } from '../../stores/useControlCenterStore';
+import { adminIncidentService } from '../../services/adminIncidentService';
 import { DataSourceBadge, type DataSourceKind } from '../common/DataSourceBadge';
 import { AdminChartTooltip } from './AdminChartTooltip';
 import {
@@ -111,10 +115,51 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
   const swarmWorkers = useAdminStore((s) => s.swarmWorkers);
   const queueJobs = useAdminStore((s) => s.queueJobs);
   const lastRefreshedAt = useAdminHealthStore((s) => s.lastRefreshedAt);
+  const isRefreshing = useAdminHealthStore((s) => s.isRefreshing);
   const providers = useAdminHealthStore((s) => s.providers);
   const healthSnapshot = useControlCenterStore((s) => s.healthSnapshot);
   const openInspector = useAdminInspectorStore((s) => s.openInspector);
   const timeRange = useAdminInspectorStore((s) => s.timeRange);
+
+  const [autoPoll, setAutoPoll] = useState(false);
+  const [incidents, setIncidents] = useState(() => adminIncidentService.getCached());
+
+  useEffect(() => {
+    if (!autoPoll) return;
+    const id = setInterval(() => {
+      void useAdminHealthStore.getState().refreshAll({ force: true });
+      void adminIncidentService
+        .list()
+        .then((res) => {
+          setIncidents((prev) =>
+            prev.length === 0 && res.incidents.length === 0 ? prev : res.incidents
+          );
+        })
+        .catch(() => null);
+    }, 30000);
+    return () => clearInterval(id);
+  }, [autoPoll]);
+
+  const handleManualRefresh = () => {
+    void useAdminHealthStore.getState().refreshAll({ force: true });
+    void adminIncidentService
+      .list()
+      .then((res) => {
+        setIncidents((prev) =>
+          prev.length === 0 && res.incidents.length === 0 ? prev : res.incidents
+        );
+      })
+      .catch(() => null);
+  };
+
+  const openIncidentsCount = useMemo(
+    () => incidents.filter((i) => i.status !== 'resolved').length,
+    [incidents]
+  );
+  const criticalIncidentsCount = useMemo(
+    () => incidents.filter((i) => i.status !== 'resolved' && i.severity === 'critical').length,
+    [incidents]
+  );
 
   const actionableIssues = useMemo(
     () =>
@@ -316,6 +361,39 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                       ageMs={lastRefreshedAt ? Date.now() - lastRefreshedAt : undefined}
                       reason="Live admin store telemetry"
                     />
+                    <button
+                      type="button"
+                      data-testid="mission-autopoll-toggle"
+                      aria-pressed={autoPoll}
+                      onClick={() => setAutoPoll((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                        autoPoll
+                          ? 'border-[var(--theme-accent)] bg-[var(--theme-accent-soft)] text-slate-900 dark:text-white'
+                          : 'theme-admin-subtle text-slate-600 dark:text-slate-300 hover:border-[var(--theme-accent)]'
+                      }`}
+                    >
+                      {autoPoll ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      <span>Auto 30s</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mission-refresh-btn"
+                      onClick={handleManualRefresh}
+                      disabled={isRefreshing}
+                      aria-label="Refresh telemetry"
+                      className="p-1 rounded-md border theme-admin-subtle text-slate-500 hover:text-slate-900 dark:hover:text-white hover:border-[var(--theme-accent)] cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-topology-graph-btn"
+                      onClick={() => onNavigateTab('architecture-map')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border theme-admin-subtle text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[var(--theme-accent)] cursor-pointer transition-colors"
+                    >
+                      <span>Control Tower Graph</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     <span className={`font-semibold ${STATUS_TEXT[summary.overall]}`}>
@@ -443,10 +521,10 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
               </div>
             </div>
 
-            {/* Bottom: 3 Interactive Live Telemetry Tiles (Quick Drill to Customers / Gateway / Swarm) */}
+            {/* Bottom: 4 Interactive Live Telemetry Tiles (Quick Drill to Customers / Gateway / Swarm / Incidents) */}
             <div
               data-testid="mission-control-recharts-grid"
-              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-[var(--theme-admin-border)]"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-[var(--theme-admin-border)]"
             >
               <button
                 type="button"
@@ -510,6 +588,34 @@ export const AdminMissionControlView: React.FC<AdminMissionControlViewProps> = (
                     }`}
                   >
                     {failedJobs > 0 ? `${failedJobs} failed jobs` : `${queueJobs.length} jobs`}
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="kpi-card-incidents"
+                onClick={() => onNavigateTab('incidents')}
+                className="text-left p-3 rounded-lg border theme-admin-subtle hover:border-[var(--theme-accent)] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Incident Queue</span>
+                  <ArrowRight className="w-3 h-3" />
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span
+                    className={`text-base font-bold font-mono tabular-nums ${
+                      criticalIncidentsCount > 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {openIncidentsCount}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {criticalIncidentsCount > 0
+                      ? `${criticalIncidentsCount} critical`
+                      : `${incidents.length} total`}
                   </span>
                 </div>
               </button>

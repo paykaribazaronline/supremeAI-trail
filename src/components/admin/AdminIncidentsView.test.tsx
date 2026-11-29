@@ -266,4 +266,37 @@ describe('AdminIncidentsView', () => {
     render(<AdminIncidentsView />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Incident store offline');
   });
+
+  it('renders severity bar chart grouped by Critical, High, Medium, Low and filters on click', async () => {
+    const list: AdminIncident[] = [
+      makeIncident({ id: 'c1', title: 'Primary DB Outage', severity: 'critical', status: 'open' }),
+      makeIncident({ id: 'c2', title: 'Auth Edge 503', severity: 'critical', status: 'acknowledged' }),
+      makeIncident({ id: 'h1', title: 'High LLM Latency', severity: 'high', status: 'open' }),
+      makeIncident({ id: 'm1', title: 'Cache Eviction Spike', severity: 'medium', status: 'mitigated' }),
+      makeIncident({ id: 'l1', title: 'Minor Webhook Retry', severity: 'low', status: 'resolved' }),
+    ];
+    vi.spyOn(adminIncidentService, 'list').mockResolvedValue({
+      incidents: list,
+      source: 'live',
+      lastUpdatedMs: Date.now(),
+    });
+
+    render(<AdminIncidentsView />);
+    const chartSection = await screen.findByTestId('incidents-severity-chart');
+    expect(chartSection).toHaveTextContent('Incidents by Severity');
+
+    expect(within(chartSection).getByTestId('severity-chart-chip-critical')).toHaveTextContent('Critical2');
+    expect(within(chartSection).getByTestId('severity-chart-chip-high')).toHaveTextContent('High1');
+    expect(within(chartSection).getByTestId('severity-chart-chip-medium')).toHaveTextContent('Medium1');
+    expect(within(chartSection).getByTestId('severity-chart-chip-low')).toHaveTextContent('Low1');
+
+    // Interactive click on High severity chip filters the queue
+    fireEvent.click(screen.getByTestId('severity-chart-chip-high'));
+    expect(screen.getByTestId('incident-row-h1')).toBeTruthy();
+    expect(screen.queryByTestId('incident-row-c1')).toBeNull();
+
+    // Clicking Clear resets severity filter
+    fireEvent.click(screen.getByTestId('severity-chart-clear'));
+    expect(screen.getByTestId('incident-row-c1')).toBeTruthy();
+  });
 });

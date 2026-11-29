@@ -15,6 +15,7 @@ import { handleAdminBackupsRoute } from '../../_lib/adminBackups';
 import { handleAdminFinOpsRoute } from '../../_lib/adminFinOps';
 import { handleAdminSessionsRoute } from '../../_lib/adminSessions';
 import { handleAdminAlertsRoute } from '../../_lib/adminAlerts';
+import { handleAdminIncidentsRoute } from '../../_lib/adminIncidents';
 import { handleAdminPackagesRoute } from '../../_lib/creditPackages';
 import { handleAdminGitHubRoute } from '../../_lib/githubPullActions';
 import { onRequestViaHono } from '../../_lib/honoAdapter';
@@ -282,6 +283,9 @@ async function handleAdminRequest(
 
   const alerts = await handleAdminAlertsRoute(path, request, env, audit);
   if (alerts) return alerts;
+
+  const incidentsRoute = await handleAdminIncidentsRoute(path, request, env, audit);
+  if (incidentsRoute) return incidentsRoute;
 
   const packages = await handleAdminPackagesRoute(path, request, env, audit);
   if (packages) return packages;

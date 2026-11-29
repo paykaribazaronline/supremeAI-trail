@@ -3,12 +3,30 @@ import { env } from '../../config/env';
 import { useI18n } from '../../utils/i18n';
 import { DataSourceBadge } from '../common/DataSourceBadge';
 import { useDataSource } from '../../hooks/useDataSource';
-import { VisualQueueConveyor } from './VisualQueueConveyor';
+import { adminIncidentService } from '../../services/adminIncidentService';
+import { toast } from '../../stores/useToastStore';
+import {
+  VisualQueueConveyor,
+} from './VisualQueueConveyor';
 import { ProviderRadar } from './ProviderRadar';
+import {
+  buildPlanetaryLayout,
+  CENTER,
+  EDGE_COLORS,
+  edgePath,
+  KIND_META,
+  mapOverviewToMeshNodes,
+  STATUS_META,
+  SUPREMEAI_MESH_EDGES,
+  WORLD,
+  type MeshNode,
+  type OverviewMeshPayload,
+} from './meshGraphLayout';
 import {
   Server,
   FolderGit2,
   Network,
+  Orbit,
   AlertOctagon,
   RefreshCw,
   Layers,
@@ -18,9 +36,16 @@ import {
   ZoomOut,
   LocateFixed,
   X,
+  ArrowUpRight,
+  Pause,
+  Play,
 } from 'lucide-react';
 
-export type TopologyViewMode = 'render-mesh' | 'full-ecosystem' | 'codebase-matrix';
+export type TopologyViewMode =
+  | 'planetary-mesh'
+  | 'render-mesh'
+  | 'full-ecosystem'
+  | 'codebase-matrix';
 
 export interface ServiceNodeDef {
   id: string;
@@ -452,6 +477,7 @@ type IncidentStage = 'open' | 'acknowledged' | 'mitigated' | 'resolved';
 
 interface NodeIncident {
   id: string;
+  backendId?: string;
   nodeId: string;
   stage: IncidentStage;
   severity: 'critical' | 'warning';
@@ -459,9 +485,15 @@ interface NodeIncident {
   updatedAt: number;
 }
 
-export const AdminArchitectureTopologyView: React.FC = () => {
+interface AdminArchitectureTopologyViewProps {
+  onNavigateTab?: (tab: string) => void;
+}
+
+export const AdminArchitectureTopologyView: React.FC<AdminArchitectureTopologyViewProps> = ({
+  onNavigateTab,
+}) => {
   const { t } = useI18n();
-  const [viewMode, setViewMode] = useState<TopologyViewMode>('full-ecosystem');
+  const [viewMode, setViewMode] = useState<TopologyViewMode>('planetary-mesh');
   const [healthMap, setHealthMap] = useState<Record<string, NodeHealth>>({});
   const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>({});
   // বাংলা মন্তব্য: প্রোব-ফলাফলের সারসংক্ষেপ — ব্যাজ এটাই দেখায় (মিথ্যা "Live" নয়)।
@@ -476,8 +508,28 @@ export const AdminArchitectureTopologyView: React.FC = () => {
   const [incidentsByNode, setIncidentsByNode] = useState<Record<string, NodeIncident>>({});
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [isProbing, setIsProbing] = useState<boolean>(false);
+  const [autoProbeEnabled, setAutoProbeEnabled] = useState<boolean>(true);
   const [lastProbeTime, setLastProbeTime] = useState<number>(Date.now());
   const [simulatedFailureIds, setSimulatedFailureIds] = useState<Set<string>>(new Set());
+  const [overviewPayload, setOverviewPayload] = useState<OverviewMeshPayload | null>(null);
+  const [overviewMeta, setOverviewMeta] = useState<{
+    provenance?: string;
+    gatewayRpm?: number;
+    avgLatencyMs?: number;
+    totalUsers?: number;
+    activeIncidents?: number;
+    criticalIncidents?: number;
+    connectedCount?: number;
+    totalConnections?: number;
+    deployments?: Array<{
+      id: string;
+      provider: string;
+      service: string;
+      status: string;
+      commit: string | null;
+    }>;
+    grafanaStatus?: 'connected' | 'missing' | 'error';
+  } | null>(null);
 
   // বাংলা মন্তব্য: টপোলজির হেলথ আসলে রিয়েল প্রোব (gateway /api/health + MCP endpoint)
   // থেকে আসে — তাই ব্যাজও প্রোব-ফলাফলের উপর ভিত্তি করে, লেবেল থেকে নয়।
@@ -716,14 +768,149 @@ export const AdminArchitectureTopologyView: React.FC = () => {
       // Unprobed stays unknown
     }
 
-    // 6. Studio UI client runtime (self)
-    next['eco-studio'] = {
-      id: 'eco-studio',
-      name: 'Studio UI',
-      status: 'healthy',
-      message: 'Browser SPA Active',
-      lastChecked: now,
-    };
+    // 5b. Probe unified Control Tower /admin-api/overview (deployments, services, incidents, Grafana)
+    try {
+      let overviewAttempt = await safeFetchJson('/admin-api/overview');
+      if (overviewAttempt.res?.status === 404) {
+        overviewAttempt = await safeFetchJson('/api/admin/overview');
+      }
+      const { res, ms, body } = overviewAttempt;
+      if (res?.ok && body && typeof body === 'object') {
+        const overview = body as OverviewMeshPayload;
+        setOverviewPayload(overview);
+
+        const activeIncidents =
+          (overview.incidents?.open ?? 0) +
+          (overview.incidents?.acknowledged ?? 0) +
+          (overview.incidents?.mitigated ?? 0);
+        const conns = Array.isArray(overview.connections) ? overview.connections : [];
+        const connectedCount = conns.filter((c) => c.status === 'connected').length;
+
+        setOverviewMeta({
+          provenance: overview.provenance,
+          gatewayRpm: overview.summary?.gatewayRpm,
+          avgLatencyMs: overview.summary?.avgLatencyMs,
+          totalUsers: overview.summary?.totalUsers,
+          activeIncidents,
+          criticalIncidents: overview.incidents?.criticalOpen ?? 0,
+          connectedCount,
+          totalConnections: conns.length,
+          deployments: Array.isArray(overview.deployments) ? overview.deployments : [],
+          grafanaStatus: overview.grafana?.status,
+        });
+
+        // Map reported services from /admin-api/overview into healthMap where missing
+        for (const svc of overview.services ?? []) {
+          const svcKey = String(svc?.id || svc?.name || '').toLowerCase();
+          const st: NodeHealth['status'] =
+            svc?.status === 'healthy'
+              ? 'healthy'
+              : svc?.status === 'degraded' || svc?.status === 'rebooting'
+                ? 'warning'
+                : svc?.status === 'unhealthy' || svc?.status === 'down' || svc?.status === 'unreachable'
+                  ? 'error'
+                  : 'unknown';
+          const entry: NodeHealth = {
+            id: svcKey,
+            name: String(svc?.name || svcKey),
+            status: st,
+            message: `/admin-api/overview: ${svc?.status || 'unknown'}`,
+            response_time_ms: typeof svc?.latencyMs === 'number' ? svc.latencyMs : undefined,
+            lastChecked: now,
+          };
+          if (svcKey.includes('mcp') && !next['render-mcp']) {
+            next['render-mcp'] = entry;
+            next['eco-mcp'] = entry;
+          } else if ((svcKey.includes('api') || svcKey.includes('gateway')) && !next['render-api']) {
+            next['render-api'] = entry;
+            next['eco-gateway'] = entry;
+          } else if ((svcKey.includes('core') || svcKey.includes('primary')) && !next['render-core']) {
+            next['render-core'] = entry;
+            next['eco-core'] = entry;
+          } else if (svcKey.includes('worker') && !next['render-worker']) {
+            next['render-worker'] = entry;
+            next['eco-worker'] = entry;
+          } else if ((svcKey.includes('browser') || svcKey.includes('scraper')) && !next['render-browser']) {
+            next['render-browser'] = entry;
+            next['eco-browser'] = entry;
+          } else if (svcKey.includes('brain') && !next['render-brain']) {
+            next['render-brain'] = entry;
+            next['eco-brain'] = entry;
+          }
+        }
+
+        for (const conn of conns) {
+          const mapped: NodeHealth['status'] =
+            conn.status === 'connected' ? 'healthy' : conn.status === 'error' ? 'error' : 'warning';
+          if (conn.id === 'supabase' && !next['eco-supabase']) {
+            next['eco-supabase'] = {
+              id: 'eco-supabase',
+              name: 'Supabase Postgres & Auth',
+              status: mapped,
+              message: conn.detail,
+              response_time_ms: ms,
+              lastChecked: now,
+            };
+          } else if (conn.id === 'github' && !next['eco-github']) {
+            next['eco-github'] = {
+              id: 'eco-github',
+              name: 'GitHub CI/CD',
+              status: mapped,
+              message: conn.detail,
+              response_time_ms: ms,
+              lastChecked: now,
+            };
+          } else if (conn.id === 'infisical' && !next['eco-infisical']) {
+            next['eco-infisical'] = {
+              id: 'eco-infisical',
+              name: 'Infisical Secret Vault',
+              status: mapped,
+              message: conn.detail,
+              response_time_ms: ms,
+              lastChecked: now,
+            };
+          }
+        }
+
+        for (const dep of overview.deployments ?? []) {
+          if (dep.id === 'github-core' || dep.id === 'github-public') {
+            const existing = next['eco-github'];
+            const depOk = dep.status === 'success' || dep.status === 'live';
+            next['eco-github'] = {
+              id: 'eco-github',
+              name: 'GitHub CI/CD',
+              status: existing?.status === 'error' ? 'error' : depOk ? 'healthy' : 'warning',
+              message: `${dep.service}: ${dep.status}${dep.commit ? ` (${dep.commit})` : ''}`,
+              response_time_ms: existing?.response_time_ms ?? ms,
+              lastChecked: now,
+            };
+          } else if (dep.id === 'cloudflare-studio' && dep.status !== 'unconfigured') {
+            const cfOk = dep.status === 'success' || dep.status === 'active' || dep.status === 'live';
+            next['eco-studio'] = {
+              id: 'eco-studio',
+              name: 'Studio UI',
+              status: cfOk ? 'healthy' : 'warning',
+              message: `Cloudflare Pages: ${dep.status}${dep.commit ? ` (${dep.commit})` : ''}`,
+              response_time_ms: ms,
+              lastChecked: now,
+            };
+          }
+        }
+      }
+    } catch {
+      // Direct probes remain intact even if /admin-api/overview is unavailable
+    }
+
+    // 6. Studio UI client runtime (self fallback if Cloudflare deploy check was not available)
+    if (!next['eco-studio']) {
+      next['eco-studio'] = {
+        id: 'eco-studio',
+        name: 'Studio UI',
+        status: 'healthy',
+        message: 'Browser SPA Active',
+        lastChecked: now,
+      };
+    }
 
     // Ensure every defined node has an explicit honest state (unknown if no live collector reported it)
     for (const def of [...RENDER_7_SERVICES, ...ECOSYSTEM_NODES]) {
@@ -773,9 +960,50 @@ export const AdminArchitectureTopologyView: React.FC = () => {
 
   useEffect(() => {
     probeAllServices();
+    if (!autoProbeEnabled) return;
     const interval = setInterval(probeAllServices, 30000);
     return () => clearInterval(interval);
-  }, [simulatedFailureIds]);
+  }, [simulatedFailureIds, autoProbeEnabled]);
+
+  useEffect(() => {
+    let active = true;
+    adminIncidentService
+      .list()
+      .then((res) => {
+        if (!active || res.incidents.length === 0) return;
+        const mapped: Record<string, NodeIncident> = {};
+        const allNodes = [...RENDER_7_SERVICES, ...ECOSYSTEM_NODES];
+        for (const inc of res.incidents) {
+          if (inc.status === 'resolved') continue;
+          const node = allNodes.find(
+            (n) =>
+              inc.sourceAlertId === `topo-${n.id}` ||
+              inc.service === n.id ||
+              inc.service === n.name
+          );
+          if (node && !mapped[node.id]) {
+            mapped[node.id] = {
+              id: inc.id,
+              backendId: inc.id,
+              nodeId: node.id,
+              stage: inc.status,
+              severity: inc.severity === 'critical' ? 'critical' : 'warning',
+              summary: inc.description || inc.title,
+              updatedAt: new Date(inc.updatedAt).getTime() || Date.now(),
+            };
+          }
+        }
+        if (Object.keys(mapped).length > 0) {
+          setIncidentsByNode((prev) => ({ ...mapped, ...prev }));
+        }
+      })
+      .catch(() => {
+        // Offline / unauthenticated tests gracefully skip hydration
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -809,28 +1037,104 @@ export const AdminArchitectureTopologyView: React.FC = () => {
     return viewMode === 'render-mesh' ? RENDER_EDGES : ECOSYSTEM_EDGES;
   }, [viewMode]);
 
+  const meshNodes = useMemo(
+    () =>
+      mapOverviewToMeshNodes(overviewPayload, healthMap, incidentsByNode, simulatedFailureIds),
+    [overviewPayload, healthMap, incidentsByNode, simulatedFailureIds]
+  );
+
+  const placedMeshMap = useMemo(() => buildPlanetaryLayout(meshNodes), [meshNodes]);
+  const placedMeshNodes = useMemo(() => Array.from(placedMeshMap.values()), [placedMeshMap]);
+
   // Broken / Error Nodes Counter
   const brokenNodes = useMemo(() => {
+    if (viewMode === 'planetary-mesh') {
+      return meshNodes.filter((n) => n.status === 'offline');
+    }
     return Object.values(healthMap).filter(
       (h) => h.status === 'error' || (h.statusCode && h.statusCode >= 400)
     );
-  }, [healthMap]);
+  }, [viewMode, meshNodes, healthMap]);
 
   const warningNodes = useMemo(() => {
+    if (viewMode === 'planetary-mesh') {
+      return meshNodes.filter((n) => n.status === 'degraded' || n.status === 'drift');
+    }
     return Object.values(healthMap).filter((h) => h.status === 'warning');
-  }, [healthMap]);
+  }, [viewMode, meshNodes, healthMap]);
+
+  const meshNodeToDrawerDef = (m: MeshNode): ServiceNodeDef => {
+    const kindMeta = KIND_META[m.kind];
+    const incidentsCount = Number(m.metadata.activeIncidents || 0);
+    return {
+      id: m.id,
+      name: m.label,
+      platform: (m.provider as ServiceNodeDef['platform']) || 'Render',
+      renderName: m.id,
+      role: `${kindMeta.description} (${m.subtitle})`,
+      codebasePath: m.sha ? `commit ${m.sha}` : m.url || kindMeta.label,
+      port: m.latencyMs !== undefined ? `${m.latencyMs}ms` : 'Unmeasured',
+      healthPath: m.url || '/admin-api/overview',
+      category: m.kind === 'provider' ? 'storage' : 'render',
+      icon: m.kind === 'tower' ? '🗼' : m.kind === 'provider' ? '☁️' : m.kind === 'repo' ? '📦' : m.kind === 'frontend' ? '🌐' : m.kind === 'agent' ? '🤖' : '⚙️',
+      x: 0,
+      y: 0,
+      blastRadius:
+        incidentsCount > 0
+          ? `${incidentsCount} active incident${incidentsCount > 1 ? 's' : ''} mapped from /admin-api/overview`
+          : `Orbital Ring: ${kindMeta.label}`,
+    };
+  };
+
+  const selectedMeshNode = useMemo(() => {
+    if (!selectedNodeId) return null;
+    return meshNodes.find((n) => n.id === selectedNodeId) || null;
+  }, [selectedNodeId, meshNodes]);
 
   const selectedNode = useMemo(() => {
     if (!selectedNodeId) return null;
-    return (
+    const direct =
       RENDER_7_SERVICES.find((n) => n.id === selectedNodeId) ||
-      ECOSYSTEM_NODES.find((n) => n.id === selectedNodeId) ||
-      null
-    );
-  }, [selectedNodeId]);
+      ECOSYSTEM_NODES.find((n) => n.id === selectedNodeId);
+    if (direct) return direct;
+    return selectedMeshNode ? meshNodeToDrawerDef(selectedMeshNode) : null;
+  }, [selectedNodeId, selectedMeshNode]);
 
-  const selectedHealth = selectedNodeId ? healthMap[selectedNodeId] : null;
+  const selectedHealth: NodeHealth | null = useMemo(() => {
+    if (!selectedNodeId) return null;
+    if (healthMap[selectedNodeId]) return healthMap[selectedNodeId];
+    if (!selectedMeshNode) return null;
+    const st: NodeHealth['status'] =
+      selectedMeshNode.status === 'healthy'
+        ? 'healthy'
+        : selectedMeshNode.status === 'degraded' || selectedMeshNode.status === 'drift'
+          ? 'warning'
+          : 'error';
+    const activeInc = Number(selectedMeshNode.metadata.activeIncidents || 0);
+    return {
+      id: selectedMeshNode.id,
+      name: selectedMeshNode.label,
+      status: st,
+      response_time_ms: selectedMeshNode.latencyMs,
+      message: `${STATUS_META[selectedMeshNode.status].label}${selectedMeshNode.sha ? ` · SHA ${selectedMeshNode.sha}` : ''}${activeInc > 0 ? ` · ${activeInc} active incident(s)` : ''}`,
+      lastChecked: lastProbeTime,
+    };
+  }, [selectedNodeId, healthMap, selectedMeshNode, lastProbeTime]);
+
   const activeIncident = selectedNodeId ? incidentsByNode[selectedNodeId] : undefined;
+
+  const isMeshNodeHighlighted = (node: MeshNode): boolean => {
+    const q = graphSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      node.label.toLowerCase().includes(q) ||
+      node.subtitle.toLowerCase().includes(q) ||
+      (node.provider || '').toLowerCase().includes(q) ||
+      node.kind.toLowerCase().includes(q);
+    if (!issuesOnly) return matchesSearch;
+    const activeInc = Number(node.metadata.activeIncidents || 0);
+    return matchesSearch && (node.status !== 'healthy' || activeInc > 0);
+  };
 
   const isNodeHighlighted = (node: ServiceNodeDef): boolean => {
     const q = graphSearch.trim().toLowerCase();
@@ -844,19 +1148,66 @@ export const AdminArchitectureTopologyView: React.FC = () => {
     return matchesSearch && (st === 'error' || st === 'warning');
   };
 
-  const transitionIncident = (node: ServiceNodeDef, stage: IncidentStage) => {
+  const transitionIncident = async (node: ServiceNodeDef, stage: IncidentStage) => {
     const h = healthMap[node.id];
+    const existing = incidentsByNode[node.id];
+    const localId = existing?.id || `inc_${node.id}_${Date.now()}`;
+    const summary = h?.message || node.blastRadius;
+
     setIncidentsByNode((prev) => ({
       ...prev,
       [node.id]: {
-        id: prev[node.id]?.id || `inc_${node.id}_${Date.now()}`,
+        id: localId,
+        backendId: existing?.backendId,
         nodeId: node.id,
         stage,
         severity: h?.status === 'error' ? 'critical' : 'warning',
-        summary: h?.message || node.blastRadius,
+        summary,
         updatedAt: Date.now(),
       },
     }));
+
+    try {
+      if (stage === 'open' && (!existing?.backendId || existing.stage === 'resolved')) {
+        const res = await adminIncidentService.create({
+          title: `${node.name} disruption (${node.platform})`,
+          service: node.id,
+          severity: h?.status === 'error' ? 'critical' : 'high',
+          description: summary,
+          sourceAlertId: `topo-${node.id}`,
+        });
+        setIncidentsByNode((prev) => ({
+          ...prev,
+          [node.id]: {
+            id: res.incident.id,
+            backendId: res.incident.id,
+            nodeId: node.id,
+            stage: res.incident.status,
+            severity: res.incident.severity === 'critical' ? 'critical' : 'warning',
+            summary: res.incident.description || summary,
+            updatedAt: Date.now(),
+          },
+        }));
+        toast.success('Incident tracked', `${node.name} synced to Incident Manager`);
+      } else if (existing?.backendId) {
+        const res = await adminIncidentService.update(existing.backendId, {
+          status: stage,
+          note: `Transitioned to ${stage} from Architecture Topology (${node.name})`,
+        });
+        setIncidentsByNode((prev) => ({
+          ...prev,
+          [node.id]: {
+            ...prev[node.id],
+            backendId: res.incident.id,
+            stage: res.incident.status,
+            updatedAt: Date.now(),
+          },
+        }));
+        toast.success(`Incident ${stage}`, node.name);
+      }
+    } catch {
+      // Keep optimistic node state even if API write fails
+    }
   };
 
   return (
@@ -890,11 +1241,24 @@ export const AdminArchitectureTopologyView: React.FC = () => {
 
         {/* View Switcher Tabs & Live Health Badge */}
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-1">
+          <div className="flex flex-wrap items-center bg-slate-900 border border-slate-800 rounded-xl p-1">
+            <button
+              type="button"
+              data-testid="topology-tab-planetary-mesh"
+              onClick={() => setViewMode('planetary-mesh')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                viewMode === 'planetary-mesh'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Orbit className="w-3.5 h-3.5" />
+              <span>Planetary Mesh</span>
+            </button>
             <button
               type="button"
               onClick={() => setViewMode('full-ecosystem')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 viewMode === 'full-ecosystem'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
@@ -906,7 +1270,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewMode('render-mesh')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 viewMode === 'render-mesh'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
@@ -918,7 +1282,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewMode('codebase-matrix')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 viewMode === 'codebase-matrix'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
@@ -958,6 +1322,81 @@ export const AdminArchitectureTopologyView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Control Tower Overview Telemetry Strip (populated from /api/admin/overview) */}
+      {overviewMeta && (
+        <div
+          data-testid="topology-control-tower-strip"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
+        >
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Gateway Traffic
+            </div>
+            <div className="text-sm font-bold font-mono tabular-nums text-white mt-0.5">
+              {overviewMeta.gatewayRpm ?? 0} RPM
+              {typeof overviewMeta.avgLatencyMs === 'number' && (
+                <span className="text-xs font-normal text-cyan-300 ml-1.5">
+                  · {overviewMeta.avgLatencyMs}ms
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.('incidents')}
+            className="text-left rounded-xl border border-slate-800 bg-slate-900/60 hover:border-cyan-500/40 px-3 py-2 transition-colors cursor-pointer"
+          >
+            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Active Incidents
+            </div>
+            <div
+              className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                (overviewMeta.criticalIncidents ?? 0) > 0
+                  ? 'text-rose-400'
+                  : (overviewMeta.activeIncidents ?? 0) > 0
+                    ? 'text-amber-300'
+                    : 'text-emerald-400'
+              }`}
+            >
+              {overviewMeta.activeIncidents ?? 0} open
+              {(overviewMeta.criticalIncidents ?? 0) > 0
+                ? ` (${overviewMeta.criticalIncidents} critical)`
+                : ''}
+            </div>
+          </button>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Integrations & Auth
+            </div>
+            <div className="text-sm font-bold font-mono tabular-nums text-white mt-0.5">
+              {overviewMeta.totalConnections
+                ? `${overviewMeta.connectedCount ?? 0}/${overviewMeta.totalConnections} connected`
+                : `${overviewMeta.totalUsers ?? 0} users`}
+              {overviewMeta.grafanaStatus === 'connected' && (
+                <span className="text-[11px] text-emerald-400 ml-1.5">· Grafana OK</span>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Latest Deployments
+            </div>
+            <div className="text-[11px] font-mono text-cyan-300 truncate mt-1">
+              {overviewMeta.deployments && overviewMeta.deployments.length > 0
+                ? overviewMeta.deployments
+                    .filter((d) => d.commit)
+                    .slice(0, 2)
+                    .map((d) => `${d.provider.split(' ')[0]}:${d.commit}`)
+                    .join(' · ') || `${overviewMeta.deployments.length} tracked`
+                : overviewMeta.provenance || 'live-gateway'}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area: SVG Graph or Codebase Matrix */}
       {viewMode === 'codebase-matrix' ? (
@@ -1058,6 +1497,35 @@ export const AdminArchitectureTopologyView: React.FC = () => {
               >
                 Issues only
               </button>
+              <button
+                type="button"
+                data-testid="topology-autoprobe-toggle"
+                aria-pressed={autoProbeEnabled}
+                onClick={() => setAutoProbeEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  autoProbeEnabled
+                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {autoProbeEnabled ? (
+                  <Pause className="w-3 h-3" />
+                ) : (
+                  <Play className="w-3 h-3" />
+                )}
+                <span>Auto 30s</span>
+              </button>
+              {onNavigateTab && (
+                <button
+                  type="button"
+                  data-testid="topology-open-incidents-btn"
+                  onClick={() => onNavigateTab('incidents')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border bg-slate-950 border-slate-800 text-slate-300 hover:border-cyan-500/50 hover:text-white transition-colors cursor-pointer"
+                >
+                  <span>Incidents</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-1">
               <button
@@ -1097,9 +1565,18 @@ export const AdminArchitectureTopologyView: React.FC = () => {
           </div>
 
           {selectedEdge && (() => {
+            const srcMesh = placedMeshMap.get(selectedEdge[0]);
+            const tgtMesh = placedMeshMap.get(selectedEdge[1]);
             const srcNode = activeNodes.find((n) => n.id === selectedEdge[0]);
             const tgtNode = activeNodes.find((n) => n.id === selectedEdge[1]);
-            if (!srcNode || !tgtNode) return null;
+            const srcLabel = srcNode?.name ?? srcMesh?.label;
+            const tgtLabel = tgtNode?.name ?? tgtMesh?.label;
+            const tgtMeta = tgtNode
+              ? `${tgtNode.port} · ${tgtNode.healthPath}`
+              : tgtMesh
+                ? `${KIND_META[tgtMesh.kind].label}${tgtMesh.latencyMs !== undefined ? ` · ${tgtMesh.latencyMs}ms` : ''}`
+                : '';
+            if (!srcLabel || !tgtLabel) return null;
             return (
               <div
                 data-testid="topology-edge-inspector"
@@ -1107,26 +1584,26 @@ export const AdminArchitectureTopologyView: React.FC = () => {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-cyan-300 font-semibold">
-                    {srcNode.name} → {tgtNode.name}
+                    {srcLabel} → {tgtLabel}
                   </span>
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    {tgtNode.port} · {tgtNode.healthPath}
+                  <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    {tgtMeta}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setSelectedNodeId(srcNode.id)}
+                    onClick={() => setSelectedNodeId(selectedEdge[0])}
                     className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 hover:border-cyan-400 cursor-pointer"
                   >
-                    Inspect {srcNode.name}
+                    Inspect {srcLabel}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedNodeId(tgtNode.id)}
+                    onClick={() => setSelectedNodeId(selectedEdge[1])}
                     className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 hover:border-cyan-400 cursor-pointer"
                   >
-                    Inspect {tgtNode.name}
+                    Inspect {tgtLabel}
                   </button>
                   <button
                     type="button"
@@ -1142,6 +1619,172 @@ export const AdminArchitectureTopologyView: React.FC = () => {
           })()}
 
         <div className="relative rounded-xl border border-slate-800/80 bg-slate-900/60 overflow-auto">
+          {viewMode === 'planetary-mesh' ? (
+            <svg
+              data-testid="planetary-mesh-svg"
+              viewBox={`0 0 ${WORLD.width} ${WORLD.height}`}
+              className="w-full h-auto max-h-[640px] select-none block origin-top-left transition-transform"
+              style={{
+                background: 'radial-gradient(ellipse at center, #0d1527 0%, #070b15 100%)',
+                transform: `scale(${zoomScale})`,
+              }}
+            >
+              <defs>
+                <pattern id="planetary-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+                  <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" strokeWidth="0.5" />
+                </pattern>
+              </defs>
+              <rect width={WORLD.width} height={WORLD.height} fill="url(#planetary-grid)" opacity="0.45" />
+
+              {/* Concentric Orbital Rings matching buildPlanetaryLayout */}
+              {[145, 245, 345, 395].map((ring) => (
+                <ellipse
+                  key={`orbit-${ring}`}
+                  cx={CENTER.x}
+                  cy={CENTER.y}
+                  rx={ring * 1.18}
+                  ry={ring * 0.92}
+                  fill="none"
+                  stroke="#1e293b"
+                  strokeWidth="1"
+                  strokeDasharray="4 6"
+                  opacity="0.85"
+                />
+              ))}
+
+              {/* Curved Bezier Edges via edgePath */}
+              {SUPREMEAI_MESH_EDGES.map((edge) => {
+                const src = placedMeshMap.get(edge.source);
+                const tgt = placedMeshMap.get(edge.target);
+                if (!src || !tgt) return null;
+
+                const isOfflineEdge = src.status === 'offline' || tgt.status === 'offline';
+                const isSelected =
+                  selectedEdge?.[0] === edge.source && selectedEdge?.[1] === edge.target;
+                const d = edgePath(src, tgt);
+                const stroke = isSelected
+                  ? '#38bdf8'
+                  : isOfflineEdge
+                    ? 'rgba(239,68,68,0.75)'
+                    : EDGE_COLORS[edge.kind];
+
+                return (
+                  <g
+                    key={edge.id}
+                    onClick={() => setSelectedEdge([edge.source, edge.target])}
+                    className="cursor-pointer"
+                  >
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={isSelected ? 2.8 : isOfflineEdge ? 2.2 : 1.5}
+                      strokeDasharray={isOfflineEdge ? '5 4' : undefined}
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Planetary Nodes mapped from /admin-api/overview */}
+              {placedMeshNodes.map((node) => {
+                const statusMeta = STATUS_META[node.status];
+                const kindMeta = KIND_META[node.kind];
+                const isSelected = selectedNodeId === node.id;
+                const highlighted = isMeshNodeHighlighted(node);
+                const activeInc = Number(node.metadata.activeIncidents || 0);
+                const criticalInc = Number(node.metadata.criticalIncidents || 0);
+                const globalInc = Number(node.metadata.globalActiveIncidents || 0);
+
+                return (
+                  <g
+                    key={node.id}
+                    data-testid={`mesh-node-${node.id}`}
+                    transform={`translate(${node.x}, ${node.y})`}
+                    onClick={() => setSelectedNodeId(node.id)}
+                    opacity={highlighted ? 1 : 0.25}
+                    className="cursor-pointer transition-opacity hover:opacity-100"
+                  >
+                    {/* Outer Status Halo */}
+                    <circle
+                      r={node.r + 5}
+                      fill="none"
+                      stroke={isSelected ? '#38bdf8' : statusMeta.color}
+                      strokeWidth={isSelected ? 2.5 : node.status === 'offline' ? 2.2 : 1.4}
+                      strokeDasharray={node.status === 'drift' ? '4 3' : undefined}
+                      opacity={isSelected || node.status !== 'healthy' ? 0.95 : 0.65}
+                    />
+
+                    {/* Node Core */}
+                    <circle
+                      r={node.r}
+                      fill="#0f172a"
+                      stroke={kindMeta.accent}
+                      strokeWidth={1.6}
+                    />
+
+                    {/* Center Status Indicator */}
+                    <circle r={4.5} fill={statusMeta.color} />
+
+                    {/* Incident Count Badge on Node when active incidents > 0 */}
+                    {activeInc > 0 && (
+                      <g
+                        data-testid={`mesh-incident-badge-${node.id}`}
+                        transform={`translate(${node.r * 0.72}, ${-node.r * 0.72})`}
+                      >
+                        <circle
+                          r={10}
+                          fill={criticalInc > 0 ? '#dc2626' : '#d97706'}
+                          stroke="#0f172a"
+                          strokeWidth={1.5}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dy="3.5"
+                          fontSize="9.5"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                          fill="#ffffff"
+                        >
+                          {activeInc}
+                        </text>
+                      </g>
+                    )}
+
+                    {/* Node Label */}
+                    <text
+                      y={node.r + 16}
+                      textAnchor="middle"
+                      fontSize="11"
+                      fontWeight="600"
+                      fill="#f8fafc"
+                      fontFamily="system-ui, sans-serif"
+                    >
+                      {node.label}
+                    </text>
+
+                    {/* Telemetry Line: Latency + SHA / Global Incidents */}
+                    <text
+                      y={node.r + 29}
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fontFamily="monospace"
+                      fill={node.status === 'offline' ? '#fca5a5' : '#94a3b8'}
+                    >
+                      {[
+                        statusMeta.label,
+                        typeof node.latencyMs === 'number' ? `${node.latencyMs}ms` : '—',
+                        node.sha ? node.sha : null,
+                        node.id === 'tower-mcp' && globalInc > 0 ? `${globalInc} inc` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          ) : (
           <svg
             viewBox={viewMode === 'render-mesh' ? '0 0 760 520' : '0 0 980 620'}
             className="w-full h-auto max-h-[620px] select-none block origin-top-left transition-transform"
@@ -1323,6 +1966,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
               );
             })}
           </svg>
+          )}
 
           {/* Quick Legend at bottom */}
           <div className="absolute bottom-2 left-3 flex flex-wrap items-center gap-4 text-[10px] text-slate-400 font-mono bg-slate-950/80 px-2.5 py-1 rounded-lg border border-slate-800/80">
@@ -1347,7 +1991,10 @@ export const AdminArchitectureTopologyView: React.FC = () => {
 
       {/* Slide-out Diagnostic Drawer when Node Selected */}
       {selectedNode && (
-        <div className="fixed inset-y-0 right-0 w-84 sm:w-96 bg-slate-900 border-l border-slate-800 p-6 shadow-2xl z-50 flex flex-col justify-between overflow-y-auto">
+        <div
+          data-testid="topology-diagnostic-drawer"
+          className="fixed inset-y-0 right-0 w-84 sm:w-96 bg-slate-900 border-l border-slate-800 p-6 shadow-2xl z-50 flex flex-col justify-between overflow-y-auto"
+        >
           <div className="space-y-5">
             <div className="flex items-start justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
@@ -1507,7 +2154,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                   {(!activeIncident || activeIncident.stage === 'resolved') && (
                     <button
                       type="button"
-                      onClick={() => transitionIncident(selectedNode, 'open')}
+                      onClick={() => void transitionIncident(selectedNode, 'open')}
                       className="px-2 py-1 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[11px] font-semibold cursor-pointer"
                     >
                       Open Incident
@@ -1516,7 +2163,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                   {activeIncident?.stage === 'open' && (
                     <button
                       type="button"
-                      onClick={() => transitionIncident(selectedNode, 'acknowledged')}
+                      onClick={() => void transitionIncident(selectedNode, 'acknowledged')}
                       className="px-2 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
                     >
                       Acknowledge
@@ -1525,7 +2172,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                   {(activeIncident?.stage === 'open' || activeIncident?.stage === 'acknowledged') && (
                     <button
                       type="button"
-                      onClick={() => transitionIncident(selectedNode, 'mitigated')}
+                      onClick={() => void transitionIncident(selectedNode, 'mitigated')}
                       className="px-2 py-1 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold cursor-pointer"
                     >
                       Mitigate
@@ -1534,10 +2181,20 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                   {activeIncident && activeIncident.stage !== 'resolved' && (
                     <button
                       type="button"
-                      onClick={() => transitionIncident(selectedNode, 'resolved')}
+                      onClick={() => void transitionIncident(selectedNode, 'resolved')}
                       className="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold cursor-pointer"
                     >
                       Resolve
+                    </button>
+                  )}
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('incidents')}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-400 text-[11px] font-medium cursor-pointer"
+                    >
+                      <span>Incident Manager</span>
+                      <ArrowUpRight className="w-3 h-3" />
                     </button>
                   )}
                 </div>

@@ -4,8 +4,19 @@ import type {
   AdminIncident,
   IncidentSeverity,
   IncidentStatus,
-  IncidentTimelineEntry,
 } from '../../../types/incidents';
+import {
+  INCIDENT_SEVERITIES,
+  INCIDENT_STATUSES,
+  adminIncidentToRow,
+  applyIncidentPatch,
+  buildNewIncident,
+  rowToAdminIncident,
+  summarizeIncidents,
+  summarizeIncidentsByService,
+  type IncidentServiceCount,
+  type IncidentSummary,
+} from '../../../shared/incidentLifecycle';
 
 export interface AdminIncidentsContext {
   resolveAuditActor: (req?: Request, explicitActor?: unknown) => string;
@@ -18,11 +29,46 @@ export interface AdminIncidentsContext {
   ) => unknown;
 }
 
-const VALID_STATUSES = new Set<IncidentStatus>(['open', 'acknowledged', 'mitigated', 'resolved']);
-const VALID_SEVERITIES = new Set<IncidentSeverity>(['critical', 'high', 'medium', 'low']);
+const SAFE_INCIDENT_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
 
 function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+}
+
+function resolveSupabaseAdminConfig(): { url: string; key: string } | null {
+  const url = String(
+    process.env.SUPABASE_URL ||
+      process.env.SUPREMEAI_SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+async function supabaseFetchIncidents(
+  cfg: { url: string; key: string },
+  path: string,
+  init: RequestInit = {}
+): Promise<globalThis.Response | null> {
+  try {
+    return await fetch(`${cfg.url}/rest/v1/${path}`, {
+      ...init,
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
+      signal: AbortSignal.timeout(5500),
+    });
+  } catch {
+    return null;
+  }
 }
 
 export function createIncidentStore() {
@@ -42,35 +88,7 @@ export function createIncidentStore() {
     },
     actor: string
   ): AdminIncident => {
-    const now = new Date().toISOString();
-    const entry: IncidentTimelineEntry = {
-      id: makeId('tl'),
-      at: now,
-      actor,
-      action: 'created',
-      toStatus: 'open',
-      note: input.description || undefined,
-    };
-    const incident: AdminIncident = {
-      id: makeId('inc'),
-      title: input.title,
-      description: input.description || '',
-      status: 'open',
-      severity: input.severity,
-      service: input.service || 'platform',
-      assignee: input.assignee || null,
-      sourceAlertId: input.sourceAlertId || null,
-      createdAt: now,
-      updatedAt: now,
-      acknowledgedAt: null,
-      acknowledgedBy: null,
-      mitigatedAt: null,
-      mitigatedBy: null,
-      resolvedAt: null,
-      resolvedBy: null,
-      resolutionNotes: null,
-      timeline: [entry],
-    };
+    const incident = buildNewIncident(makeId('inc'), makeId('tl'), input, actor);
     incidents.unshift(incident);
     return incident;
   };
@@ -88,77 +106,7 @@ export function createIncidentStore() {
   ): AdminIncident | null => {
     const idx = incidents.findIndex((i) => i.id === id);
     if (idx === -1) return null;
-
-    const current = incidents[idx];
-    const now = new Date().toISOString();
-    const nextTimeline = [...current.timeline];
-    let updated: AdminIncident = { ...current, updatedAt: now };
-
-    if (patch.status && patch.status !== current.status) {
-      const fromStatus = current.status;
-      const toStatus = patch.status;
-      updated.status = toStatus;
-
-      if (toStatus === 'acknowledged') {
-        updated.acknowledgedAt = updated.acknowledgedAt ?? now;
-        updated.acknowledgedBy = updated.acknowledgedBy ?? actor;
-      } else if (toStatus === 'mitigated') {
-        updated.acknowledgedAt = updated.acknowledgedAt ?? now;
-        updated.acknowledgedBy = updated.acknowledgedBy ?? actor;
-        updated.mitigatedAt = now;
-        updated.mitigatedBy = actor;
-      } else if (toStatus === 'resolved') {
-        updated.acknowledgedAt = updated.acknowledgedAt ?? now;
-        updated.acknowledgedBy = updated.acknowledgedBy ?? actor;
-        updated.resolvedAt = now;
-        updated.resolvedBy = actor;
-      } else if (toStatus === 'open') {
-        updated.resolvedAt = null;
-        updated.resolvedBy = null;
-      }
-
-      nextTimeline.unshift({
-        id: makeId('tl'),
-        at: now,
-        actor,
-        action: 'status_changed',
-        fromStatus,
-        toStatus,
-        note: patch.note?.trim() || undefined,
-      });
-    } else if (patch.note && patch.note.trim()) {
-      nextTimeline.unshift({
-        id: makeId('tl'),
-        at: now,
-        actor,
-        action: 'note_added',
-        note: patch.note.trim(),
-      });
-    }
-
-    if (patch.severity && patch.severity !== current.severity) {
-      nextTimeline.unshift({
-        id: makeId('tl'),
-        at: now,
-        actor,
-        action: 'severity_changed',
-        fromSeverity: current.severity,
-        toSeverity: patch.severity,
-      });
-      updated.severity = patch.severity;
-    }
-
-    if (patch.assignee !== undefined) {
-      updated.assignee = patch.assignee ? String(patch.assignee).trim().slice(0, 120) : null;
-    }
-
-    if (patch.resolutionNotes !== undefined) {
-      updated.resolutionNotes = patch.resolutionNotes
-        ? String(patch.resolutionNotes).trim().slice(0, 2000)
-        : null;
-    }
-
-    updated = { ...updated, timeline: nextTimeline };
+    const updated = applyIncidentPatch(incidents[idx], patch, actor, () => makeId('tl'));
     incidents[idx] = updated;
     return updated;
   };
@@ -173,25 +121,57 @@ export function createIncidentStore() {
   return { list, create, update, remove };
 }
 
+// Shared summary snapshot updated by live route operations for /api/admin/overview
+let cachedIncidentSummary: IncidentSummary = summarizeIncidents([]);
+let cachedIncidentServiceCounts: Record<string, IncidentServiceCount> = {};
+
+export function getGlobalIncidentSummary(): IncidentSummary {
+  return cachedIncidentSummary;
+}
+
+export function getGlobalIncidentServiceCounts(): Record<string, IncidentServiceCount> {
+  return cachedIncidentServiceCounts;
+}
+
 export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsContext): void {
   const store = createIncidentStore();
+  const refreshSummary = (list: ReadonlyArray<AdminIncident>) => {
+    cachedIncidentSummary = summarizeIncidents(list);
+    cachedIncidentServiceCounts = summarizeIncidentsByService(list);
+  };
 
-  app.get('/api/admin/incidents', (_req: Request, res: Response) => {
+  app.get('/api/admin/incidents', async (_req: Request, res: Response) => {
+    const cfg = resolveSupabaseAdminConfig();
+    if (cfg) {
+      const sbRes = await supabaseFetchIncidents(
+        cfg,
+        'admin_incidents?select=*&order=updated_at.desc&limit=200'
+      );
+      if (sbRes?.ok) {
+        const rows = (await sbRes.json().catch(() => [])) as Record<string, unknown>[];
+        const list = Array.isArray(rows) ? rows.map(rowToAdminIncident) : [];
+        refreshSummary(list);
+        res.json({
+          success: true,
+          storage: 'supabase',
+          incidents: list,
+          summary: cachedIncidentSummary,
+        });
+        return;
+      }
+    }
+
     const list = store.list();
+    refreshSummary(list);
     res.json({
       success: true,
+      storage: 'memory',
       incidents: list,
-      summary: {
-        total: list.length,
-        open: list.filter((i) => i.status === 'open').length,
-        acknowledged: list.filter((i) => i.status === 'acknowledged').length,
-        mitigated: list.filter((i) => i.status === 'mitigated').length,
-        resolved: list.filter((i) => i.status === 'resolved').length,
-      },
+      summary: cachedIncidentSummary,
     });
   });
 
-  app.post('/api/admin/incidents', (req: Request, res: Response) => {
+  app.post('/api/admin/incidents', async (req: Request, res: Response) => {
     const body = (req.body as Record<string, unknown>) || {};
     const title = String(body.title || '').trim().slice(0, 200);
     if (!title) {
@@ -199,7 +179,7 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
       return;
     }
     const rawSeverity = String(body.severity || 'high').toLowerCase() as IncidentSeverity;
-    if (!VALID_SEVERITIES.has(rawSeverity)) {
+    if (!INCIDENT_SEVERITIES.has(rawSeverity)) {
       res.status(400).json({
         success: false,
         error: 'Severity must be one of: critical, high, medium, low.',
@@ -209,13 +189,51 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
     const description = String(body.description || '').trim().slice(0, 2000);
     const service = String(body.service || 'platform').trim().slice(0, 80) || 'platform';
     const assignee = body.assignee ? String(body.assignee).trim().slice(0, 120) : null;
-    const sourceAlertId = body.sourceAlertId ? String(body.sourceAlertId).trim().slice(0, 120) : null;
+    const sourceAlertId = body.sourceAlertId
+      ? String(body.sourceAlertId).trim().slice(0, 120)
+      : null;
 
     const actor = ctx.resolveAuditActor(req, body.actor);
+    const cfg = resolveSupabaseAdminConfig();
+    if (cfg) {
+      const candidate = buildNewIncident(
+        makeId('inc'),
+        makeId('tl'),
+        { title, description, severity: rawSeverity, service, assignee, sourceAlertId },
+        actor
+      );
+      const sbRes = await supabaseFetchIncidents(cfg, 'admin_incidents', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(adminIncidentToRow(candidate)),
+      });
+      if (sbRes?.ok) {
+        const rows = (await sbRes.json().catch(() => [candidate])) as Record<string, unknown>[];
+        const incident = Array.isArray(rows) && rows[0] ? rowToAdminIncident(rows[0]) : candidate;
+        cachedIncidentSummary = {
+          ...cachedIncidentSummary,
+          total: cachedIncidentSummary.total + 1,
+          open: cachedIncidentSummary.open + 1,
+          criticalOpen:
+            cachedIncidentSummary.criticalOpen + (incident.severity === 'critical' ? 1 : 0),
+        };
+        ctx.recordAudit(
+          actor,
+          'INCIDENT_CREATED',
+          `Incident: ${incident.id}`,
+          `[${incident.severity.toUpperCase()}] ${incident.title} (${incident.service}) [supabase]`,
+          req
+        );
+        res.status(201).json({ success: true, storage: 'supabase', incident });
+        return;
+      }
+    }
+
     const incident = store.create(
       { title, description, severity: rawSeverity, service, assignee, sourceAlertId },
       actor
     );
+    refreshSummary(store.list());
     ctx.recordAudit(
       actor,
       'INCIDENT_CREATED',
@@ -223,13 +241,13 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
       `[${incident.severity.toUpperCase()}] ${incident.title} (${incident.service})`,
       req
     );
-    res.status(201).json({ success: true, incident });
+    res.status(201).json({ success: true, storage: 'memory', incident });
   });
 
-  app.patch('/api/admin/incidents/:id', (req: Request, res: Response) => {
+  app.patch('/api/admin/incidents/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
-    if (!id) {
-      res.status(400).json({ success: false, error: 'Incident ID is required.' });
+    if (!id || !SAFE_INCIDENT_ID_RE.test(id)) {
+      res.status(400).json({ success: false, error: 'Valid Incident ID is required.' });
       return;
     }
     const body = (req.body as Record<string, unknown>) || {};
@@ -237,7 +255,7 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
     let status: IncidentStatus | undefined;
     if (body.status !== undefined) {
       const candidate = String(body.status).toLowerCase() as IncidentStatus;
-      if (!VALID_STATUSES.has(candidate)) {
+      if (!INCIDENT_STATUSES.has(candidate)) {
         res.status(400).json({
           success: false,
           error: 'Status must be one of: open, acknowledged, mitigated, resolved.',
@@ -250,7 +268,7 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
     let severity: IncidentSeverity | undefined;
     if (body.severity !== undefined) {
       const candidate = String(body.severity).toLowerCase() as IncidentSeverity;
-      if (!VALID_SEVERITIES.has(candidate)) {
+      if (!INCIDENT_SEVERITIES.has(candidate)) {
         res.status(400).json({
           success: false,
           error: 'Severity must be one of: critical, high, medium, low.',
@@ -260,34 +278,68 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
       severity = candidate;
     }
 
-    const actor = ctx.resolveAuditActor(req, body.actor);
-    const updated = store.update(
-      id,
-      {
-        status,
-        severity,
-        assignee:
-          body.assignee !== undefined
-            ? body.assignee === null
-              ? null
-              : String(body.assignee)
-            : undefined,
-        resolutionNotes:
-          body.resolutionNotes !== undefined
-            ? body.resolutionNotes === null
-              ? null
-              : String(body.resolutionNotes)
-            : undefined,
-        note: typeof body.note === 'string' ? body.note.slice(0, 1000) : undefined,
-      },
-      actor
-    );
+    const patch = {
+      status,
+      severity,
+      assignee:
+        body.assignee !== undefined
+          ? body.assignee === null
+            ? null
+            : String(body.assignee)
+          : undefined,
+      resolutionNotes:
+        body.resolutionNotes !== undefined
+          ? body.resolutionNotes === null
+            ? null
+            : String(body.resolutionNotes)
+          : undefined,
+      note: typeof body.note === 'string' ? body.note.slice(0, 1000) : undefined,
+    };
 
+    const actor = ctx.resolveAuditActor(req, body.actor);
+    const cfg = resolveSupabaseAdminConfig();
+    if (cfg) {
+      const existingRes = await supabaseFetchIncidents(
+        cfg,
+        `admin_incidents?id=eq.${encodeURIComponent(id)}&select=*&limit=1`
+      );
+      if (existingRes?.ok) {
+        const rows = (await existingRes.json().catch(() => [])) as Record<string, unknown>[];
+        if (!Array.isArray(rows) || rows.length === 0) {
+          res.status(404).json({ success: false, error: 'Incident not found.' });
+          return;
+        }
+        const current = rowToAdminIncident(rows[0]);
+        const updated = applyIncidentPatch(current, patch, actor, () => makeId('tl'));
+        const saveRes = await supabaseFetchIncidents(
+          cfg,
+          `admin_incidents?id=eq.${encodeURIComponent(id)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify(adminIncidentToRow(updated)),
+          }
+        );
+        if (saveRes?.ok) {
+          ctx.recordAudit(
+            actor,
+            'INCIDENT_UPDATED',
+            `Incident: ${updated.id}`,
+            `status=${updated.status}, severity=${updated.severity} [supabase]`,
+            req
+          );
+          res.json({ success: true, storage: 'supabase', incident: updated });
+          return;
+        }
+      }
+    }
+
+    const updated = store.update(id, patch, actor);
     if (!updated) {
       res.status(404).json({ success: false, error: 'Incident not found.' });
       return;
     }
-
+    refreshSummary(store.list());
     ctx.recordAudit(
       actor,
       'INCIDENT_UPDATED',
@@ -295,17 +347,52 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
       `status=${updated.status}, severity=${updated.severity}`,
       req
     );
-    res.json({ success: true, incident: updated });
+    res.json({ success: true, storage: 'memory', incident: updated });
   });
 
-  app.delete('/api/admin/incidents/:id', (req: Request, res: Response) => {
+  app.delete('/api/admin/incidents/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
+    if (!id || !SAFE_INCIDENT_ID_RE.test(id)) {
+      res.status(400).json({ success: false, error: 'Valid Incident ID is required.' });
+      return;
+    }
+
+    const actor = ctx.resolveAuditActor(req);
+    const cfg = resolveSupabaseAdminConfig();
+    if (cfg) {
+      const delRes = await supabaseFetchIncidents(
+        cfg,
+        `admin_incidents?id=eq.${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Prefer: 'return=representation' },
+        }
+      );
+      if (delRes?.ok) {
+        const rows = (await delRes.json().catch(() => [])) as Record<string, unknown>[];
+        if (!Array.isArray(rows) || rows.length === 0) {
+          res.status(404).json({ success: false, error: 'Incident not found.' });
+          return;
+        }
+        const removed = rowToAdminIncident(rows[0]);
+        ctx.recordAudit(
+          actor,
+          'INCIDENT_DELETED',
+          `Incident: ${removed.id}`,
+          `Deleted incident "${removed.title}" [supabase]`,
+          req
+        );
+        res.json({ success: true, storage: 'supabase' });
+        return;
+      }
+    }
+
     const removed = store.remove(id);
     if (!removed) {
       res.status(404).json({ success: false, error: 'Incident not found.' });
       return;
     }
-    const actor = ctx.resolveAuditActor(req);
+    refreshSummary(store.list());
     ctx.recordAudit(
       actor,
       'INCIDENT_DELETED',
@@ -313,6 +400,6 @@ export function registerAdminIncidentRoutes(app: Express, ctx: AdminIncidentsCon
       `Deleted incident "${removed.title}"`,
       req
     );
-    res.json({ success: true });
+    res.json({ success: true, storage: 'memory' });
   });
 }

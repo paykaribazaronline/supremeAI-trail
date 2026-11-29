@@ -54,6 +54,10 @@ function localId(prefix: string): string {
 }
 
 export const adminIncidentService = {
+  getCached(): AdminIncident[] {
+    return readLocalIncidents();
+  },
+
   async list(): Promise<IncidentsLoadResult> {
     try {
       const res = await apiClient.get<{ incidents?: AdminIncident[] }>('/api/admin/incidents');

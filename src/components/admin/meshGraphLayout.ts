@@ -412,3 +412,292 @@ export function edgePath(a: PlacedMeshNode, b: PlacedMeshNode): string {
   const cy = my + dx * 0.08;
   return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
 }
+
+export interface OverviewMeshPayload {
+  provenance?: string;
+  summary?: {
+    gatewayRpm?: number;
+    avgLatencyMs?: number;
+    totalUsers?: number;
+    healthyServices?: number;
+    unhealthyServices?: number;
+    totalServices?: number;
+  };
+  incidents?: {
+    total?: number;
+    open?: number;
+    acknowledged?: number;
+    mitigated?: number;
+    resolved?: number;
+    criticalOpen?: number;
+  };
+  incidentsByService?: Record<string, { total: number; open: number; critical: number }>;
+  services?: Array<{
+    id?: string;
+    name?: string;
+    status?: string;
+    latencyMs?: number;
+  }>;
+  connections?: Array<{
+    id: string;
+    name: string;
+    status: string;
+    detail: string;
+  }>;
+  deployments?: Array<{
+    id: string;
+    provider: string;
+    service: string;
+    status: string;
+    commit: string | null;
+  }>;
+  grafana?: {
+    configured?: boolean;
+    status?: 'connected' | 'missing' | 'error';
+    detail?: string;
+  };
+  integrations?: Record<string, boolean>;
+}
+
+export interface ProbeHealthHint {
+  status: 'healthy' | 'warning' | 'error' | 'unknown';
+  response_time_ms?: number;
+  message?: string;
+}
+
+export interface NodeIncidentHint {
+  stage: 'open' | 'acknowledged' | 'mitigated' | 'resolved';
+  severity: 'critical' | 'warning';
+}
+
+const MESH_NODE_ALIASES: Record<string, string[]> = {
+  'tower-mcp': ['tower-mcp', 'render-mcp', 'eco-mcp', 'supremeai-mcp-tower', 'mcp-tower', 'mcp'],
+  'prov-cloudflare': ['prov-cloudflare', 'cloudflare', 'cloudflare-studio'],
+  'prov-supabase': ['prov-supabase', 'eco-supabase', 'supabase'],
+  'prov-redis': ['prov-redis', 'eco-redis', 'redis', 'upstash'],
+  'prov-infisical': ['prov-infisical', 'eco-infisical', 'infisical'],
+  'prov-render': ['prov-render', 'render', 'render-api'],
+  'repo-core': ['repo-core', 'supremeai', 'github-core'],
+  'repo-public': ['repo-public', 'supremeai-public', 'github-public'],
+  'fe-studio': ['fe-studio', 'eco-studio', 'studio-ui', 'cloudflare-studio'],
+  'fe-desktop': ['fe-desktop', 'desktop', 'tauri'],
+  'svc-primary': ['svc-primary', 'render-core', 'eco-core', 'supremeai-core', 'supremeai-primary-node-5xso', 'primary', 'core'],
+  'svc-api': ['svc-api', 'render-api', 'eco-gateway', 'supremeai-api', 'gateway', 'api'],
+  'svc-worker': ['svc-worker', 'render-worker', 'eco-worker', 'supremeai-worker', 'supremeai-worker-node', 'worker'],
+  'svc-scraper': ['svc-scraper', 'render-browser', 'eco-browser', 'supremeai-browser', 'scraper', 'browser'],
+  'svc-brain': ['svc-brain', 'render-brain', 'eco-brain', 'supremeai-brain', 'brain'],
+  'agent-pr-guard': ['agent-pr-guard', 'eco-github', 'github', 'pr-guard'],
+  'agent-telegram': ['agent-telegram', 'eco-telegram', 'telegram'],
+};
+
+function normalizeToMeshStatus(raw?: string): MeshNodeStatus | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (s === 'healthy' || s === 'live' || s === 'active' || s === 'success' || s === 'connected' || s === 'ok') {
+    return 'healthy';
+  }
+  if (s === 'degraded' || s === 'warning' || s === 'rebooting' || s === 'missing' || s === 'unconfigured' || s === 'stale') {
+    return 'degraded';
+  }
+  if (s === 'drift' || s === 'mismatch') {
+    return 'drift';
+  }
+  if (s === 'unhealthy' || s === 'error' || s === 'down' || s === 'critical' || s === 'unreachable' || s === 'failed' || s === 'offline') {
+    return 'offline';
+  }
+  return null;
+}
+
+function healthStatusToMesh(st?: ProbeHealthHint['status']): MeshNodeStatus | null {
+  if (st === 'healthy') return 'healthy';
+  if (st === 'warning') return 'degraded';
+  if (st === 'error') return 'offline';
+  return null;
+}
+
+export function getMeshNodeIncidentStats(
+  nodeId: string,
+  overview: OverviewMeshPayload | null,
+  incidentsByNode: Record<string, NodeIncidentHint>
+): { active: number; critical: number } {
+  const aliases = MESH_NODE_ALIASES[nodeId] ?? [nodeId];
+  let active = 0;
+  let critical = 0;
+  let matchedBackend = false;
+
+  if (overview?.incidentsByService) {
+    for (const [serviceKey, stats] of Object.entries(overview.incidentsByService)) {
+      const normalizedKey = serviceKey.trim().toLowerCase();
+      if (aliases.some((alias) => normalizedKey === alias || normalizedKey.includes(alias))) {
+        active += stats.total || 0;
+        critical += stats.critical || 0;
+        matchedBackend = true;
+      }
+    }
+  }
+
+  for (const alias of aliases) {
+    const local = incidentsByNode[alias];
+    if (local && local.stage !== 'resolved') {
+      if (!matchedBackend) active += 1;
+      if (!matchedBackend && local.severity === 'critical') critical += 1;
+      break;
+    }
+  }
+
+  return { active, critical };
+}
+
+/**
+ * Maps real `/admin-api/overview` telemetry, direct service health probes, and
+ * active incident counts onto `SUPREMEAI_MESH_NODES` without relying on stale mock defaults.
+ */
+export function mapOverviewToMeshNodes(
+  overview: OverviewMeshPayload | null,
+  healthMap: Record<string, ProbeHealthHint>,
+  incidentsByNode: Record<string, NodeIncidentHint>,
+  simulatedFailureIds: Set<string> = new Set()
+): MeshNode[] {
+  const services = Array.isArray(overview?.services) ? overview.services : [];
+  const connections = Array.isArray(overview?.connections) ? overview.connections : [];
+  const deployments = Array.isArray(overview?.deployments) ? overview.deployments : [];
+  const globalActiveIncidents =
+    (overview?.incidents?.open ?? 0) +
+    (overview?.incidents?.acknowledged ?? 0) +
+    (overview?.incidents?.mitigated ?? 0);
+
+  return SUPREMEAI_MESH_NODES.map((baseNode) => {
+    const aliases = MESH_NODE_ALIASES[baseNode.id] ?? [baseNode.id];
+    const isSimulatedFailure = aliases.some((a) => simulatedFailureIds.has(a));
+
+    const matchedService = services.find((svc) => {
+      const key = String(svc.id || svc.name || '').toLowerCase();
+      return aliases.some((a) => key === a || key.includes(a));
+    });
+
+    const matchedHealth = aliases
+      .map((a) => healthMap[a])
+      .find((h) => h && h.status !== 'unknown');
+
+    const matchedConnection = connections.find((conn) => {
+      const key = conn.id.toLowerCase();
+      return aliases.some((a) => key === a || key.includes(a));
+    });
+
+    const matchedDeployment = deployments.find((dep) => {
+      const id = dep.id.toLowerCase();
+      const svc = dep.service.toLowerCase();
+      if (baseNode.id === 'repo-core') return id === 'github-core';
+      if (baseNode.id === 'repo-public') return id === 'github-public';
+      if (baseNode.id === 'fe-studio') return id === 'cloudflare-studio';
+      if (baseNode.id === 'tower-mcp') return id === 'render-tower' || svc.includes('tower');
+      if (baseNode.id === 'svc-api') return id === 'render-gateway' || svc.includes('gateway');
+      return aliases.some((a) => id === a || svc.includes(a));
+    });
+
+    let status: MeshNodeStatus = 'offline';
+    if (isSimulatedFailure) {
+      status = 'offline';
+    } else {
+      const svcStatus = normalizeToMeshStatus(matchedService?.status);
+      const probeStatus = healthStatusToMesh(matchedHealth?.status);
+      const depStatus = normalizeToMeshStatus(matchedDeployment?.status);
+      const connStatus = normalizeToMeshStatus(matchedConnection?.status);
+
+      if (svcStatus) {
+        status = svcStatus;
+      } else if (probeStatus) {
+        status = probeStatus;
+      } else if (depStatus) {
+        status = depStatus;
+      } else if (connStatus) {
+        status = connStatus;
+      } else if (baseNode.id === 'fe-studio') {
+        status = 'healthy';
+      } else if (baseNode.id === 'prov-render' && services.length > 0) {
+        const statuses = services.map((s) => normalizeToMeshStatus(s.status));
+        if (statuses.some((s) => s === 'offline')) status = 'offline';
+        else if (statuses.some((s) => s === 'degraded')) status = 'degraded';
+        else status = 'healthy';
+      } else if (!overview) {
+        status = 'degraded';
+      }
+    }
+
+    const liveSha = matchedDeployment?.commit || undefined;
+    const intendedSha =
+      typeof baseNode.metadata.intendedSha === 'string' ? baseNode.metadata.intendedSha : undefined;
+    if (
+      status !== 'offline' &&
+      liveSha &&
+      intendedSha &&
+      liveSha !== intendedSha &&
+      baseNode.kind === 'service'
+    ) {
+      status = 'drift';
+    }
+
+    const latencyMs =
+      typeof matchedService?.latencyMs === 'number'
+        ? matchedService.latencyMs
+        : typeof matchedHealth?.response_time_ms === 'number'
+          ? matchedHealth.response_time_ms
+          : baseNode.id === 'svc-api' && typeof overview?.summary?.avgLatencyMs === 'number'
+            ? overview.summary.avgLatencyMs
+            : undefined;
+
+    const { active: activeIncidents, critical: criticalIncidents } = getMeshNodeIncidentStats(
+      baseNode.id,
+      overview,
+      incidentsByNode
+    );
+
+    if (!isSimulatedFailure) {
+      if (criticalIncidents > 0) {
+        status = 'offline';
+      } else if (activeIncidents > 0 && status === 'healthy') {
+        status = 'degraded';
+      }
+    }
+
+    const metadata: Record<string, string | number | boolean> = {
+      ...baseNode.metadata,
+      activeIncidents,
+      criticalIncidents,
+    };
+
+    if (baseNode.id === 'tower-mcp') {
+      metadata.globalActiveIncidents = globalActiveIncidents;
+      metadata.criticalOpen = overview?.incidents?.criticalOpen ?? 0;
+      if (typeof overview?.summary?.gatewayRpm === 'number') {
+        metadata.gatewayRpm = overview.summary.gatewayRpm;
+      }
+    }
+    if (matchedConnection?.detail) {
+      metadata.connectionDetail = matchedConnection.detail;
+    }
+    if (matchedDeployment?.status) {
+      metadata.deployStatus = matchedDeployment.status;
+    }
+    if (baseNode.id === 'prov-render' && services.length > 0) {
+      metadata.reportedServices = services.length;
+    }
+
+    const subtitle =
+      liveSha && baseNode.kind === 'repo'
+        ? `main · ${liveSha}`
+        : matchedConnection?.detail && baseNode.kind === 'provider'
+          ? matchedConnection.detail
+          : baseNode.subtitle;
+
+    return {
+      ...baseNode,
+      subtitle,
+      status,
+      latencyMs,
+      sha: liveSha ?? (baseNode.kind === 'repo' ? baseNode.sha : undefined),
+      metadata,
+    };
+  });
+}
+

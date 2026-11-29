@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { onRequest } from './admin/[[path]]';
+import { onRequest as onAdminApiRequest } from '../admin-api/[[path]]';
 import { resetProviderVaultCache } from '../_lib/providerVault';
 
 describe('functions/api/admin/[[path]] Edge validation & auth gates', () => {
@@ -168,6 +169,52 @@ describe('functions/api/admin real data (vault + users)', () => {
       const body = await response.json();
       expect(body.provenance).toBe('supabase-auth');
       expect(body.customers.map((c: { email: string }) => c.email)).toEqual(['real@user.io']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('functions/admin-api/[[path]] /admin-api/overview Edge route', () => {
+  it('enforces 401/403 RBAC gates and returns overview + incidentsByService when authenticated', async () => {
+    const unauth = await onAdminApiRequest({
+      env: { ADMIN_PASSKEY: 'secret123' },
+      request: new Request('https://example.test/admin-api/overview', { method: 'GET' }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const forbidden = await onAdminApiRequest({
+      env: { ADMIN_PASSKEY: 'secret123' },
+      request: new Request('https://example.test/admin-api/overview', {
+        method: 'GET',
+        headers: { 'X-Admin-Token': 'invalid' },
+      }),
+    });
+    expect(forbidden.status).toBe(403);
+
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            summary: { gatewayRpm: 45, avgLatencyMs: 70 },
+            services: [{ id: 'render-api', status: 'healthy', latencyMs: 70 }],
+            incidentsByService: { 'svc-api': { total: 1, open: 1, critical: 0 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    try {
+      const okRes = await onAdminApiRequest({
+        env: { ADMIN_PASSKEY: 'secret123' },
+        request: new Request('https://example.test/admin-api/overview', {
+          method: 'GET',
+          headers: { 'X-Admin-Token': 'secret123' },
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      const body = await okRes.json();
+      expect(body.incidentsByService).toEqual({ 'svc-api': { total: 1, open: 1, critical: 0 } });
+      expect(body.services).toEqual([{ id: 'render-api', status: 'healthy', latencyMs: 70 }]);
     } finally {
       spy.mockRestore();
     }

@@ -4,7 +4,12 @@
  * `null` ফেরত = এই রাউট এখানে হ্যান্ডেল হয় না, আগের মতো upstream-এ যাক।
  */
 
-import { forwardRawUpstream, jsonEdgeResponse } from './edgeHelpers';
+import {
+  forwardRawUpstream,
+  isRestrictedEdgeHost,
+  jsonEdgeResponse,
+  resolveMcpTowerOrigin,
+} from './edgeHelpers';
 import {
   PROBE_BATCH_SIZE,
   buildProviderKeys,
@@ -15,8 +20,53 @@ import {
   type CollectedVault,
 } from './providerVault';
 import { checkAdminConnections, listSupabaseUsers, mergeCustomers } from './adminRealData';
+import { fetchPlatformDeployments } from './githubPullActions';
+import { getEdgeIncidentSummary } from './adminIncidents';
 
 type Env = Record<string, string | undefined> | undefined;
+
+async function checkGrafanaHealth(env: Env): Promise<{
+  configured: boolean;
+  status: 'connected' | 'missing' | 'error';
+  detail: string;
+}> {
+  const rawUrl = String(env?.GRAFANA_URL || '').trim();
+  if (!rawUrl) {
+    return {
+      configured: false,
+      status: 'missing',
+      detail: 'GRAFANA_URL not configured',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { configured: true, status: 'error', detail: 'Invalid GRAFANA_URL' };
+  }
+  if (parsed.protocol !== 'https:' || isRestrictedEdgeHost(parsed.hostname.toLowerCase())) {
+    return { configured: true, status: 'error', detail: 'Blocked non-HTTPS or private Grafana host' };
+  }
+  const apiKey = String(env?.GRAFANA_API_KEY || '').trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`${parsed.origin}/api/health`, {
+      headers: {
+        Accept: 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      signal: controller.signal,
+    });
+    return res.ok
+      ? { configured: true, status: 'connected', detail: 'Grafana API healthy' }
+      : { configured: true, status: 'error', detail: `Grafana HTTP ${res.status}` };
+  } catch {
+    return { configured: true, status: 'error', detail: 'Grafana unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function upstreamJson(
   request: Request,
@@ -169,6 +219,81 @@ export async function handleAdminRealDataRoute(
     const vault = await collectVault(env);
     const connections = await checkAdminConnections(env, { vault: vault.summary, upstreamOrigin });
     return reply({ connections, checkedAt: new Date().toISOString() });
+  }
+
+  if (path === '/api/admin/overview' && method === 'GET') {
+    const mcpOrigin = resolveMcpTowerOrigin(env);
+    const [upstream, vault, authUsers, deploymentsRes, incidentInfo, grafana] = await Promise.all([
+      upstreamJson(request, upstreamOrigin, '/api/admin/overview'),
+      collectVault(env),
+      listSupabaseUsers(env),
+      fetchPlatformDeployments(env, mcpOrigin, upstreamOrigin).catch(() => null),
+      getEdgeIncidentSummary(env).catch(() => null),
+      checkGrafanaHealth(env),
+    ]);
+    const connections = await checkAdminConnections(env, {
+      vault: vault.summary,
+      upstreamOrigin,
+    });
+
+    const upstreamSummary =
+      upstream?.summary && typeof upstream.summary === 'object'
+        ? (upstream.summary as Record<string, unknown>)
+        : {};
+    const totalUsers = authUsers ? authUsers.length : Number(upstreamSummary.totalUsers || 0);
+    const activeCustomers = authUsers
+      ? authUsers.filter((u) => u.status === 'active').length
+      : Number(upstreamSummary.activeCustomers || 0);
+    const totalMrr = authUsers
+      ? authUsers.reduce((acc, u) => acc + (u.mrr || 0), 0)
+      : Number(upstreamSummary.totalMrr || 0);
+
+    const incidents =
+      incidentInfo?.storage === 'supabase'
+        ? incidentInfo.summary
+        : upstream?.incidents && typeof upstream.incidents === 'object'
+          ? upstream.incidents
+          : incidentInfo?.summary;
+
+    const incidentsByService =
+      incidentInfo?.storage === 'supabase'
+        ? incidentInfo.byService
+        : upstream?.incidentsByService && typeof upstream.incidentsByService === 'object'
+          ? upstream.incidentsByService
+          : incidentInfo?.byService ?? {};
+
+    return reply({
+      checkedAt: new Date().toISOString(),
+      source: 'edge-control-tower',
+      provenance: upstream ? 'edge+upstream' : 'edge-only',
+      summary: {
+        ...upstreamSummary,
+        totalUsers,
+        activeCustomers,
+        totalMrr,
+      },
+      incidents,
+      incidentsByService,
+      connections,
+      deployments: deploymentsRes?.deployments ?? [],
+      grafana,
+      integrations: {
+        supabaseConfigured: connections.some((c) => c.id === 'supabase' && c.status === 'connected'),
+        infisicalConfigured: vault.summary.connected,
+        githubConfigured: connections.some((c) => c.id === 'github' && c.status === 'connected'),
+        cloudflareConfigured: connections.some(
+          (c) => c.id === 'cloudflare' && c.status === 'connected'
+        ),
+        renderConfigured: connections.some((c) => c.id === 'render-api' && c.status === 'connected'),
+        grafanaConfigured: grafana.configured,
+        stripeConfigured: Boolean(String(env?.STRIPE_SECRET_KEY || '').trim()),
+      },
+      services: Array.isArray(upstream?.services) ? upstream.services : [],
+      trafficHistory: Array.isArray(upstream?.trafficHistory) ? upstream.trafficHistory : [],
+      hostHistory: Array.isArray(upstream?.hostHistory) ? upstream.hostHistory : [],
+      featureFlags: upstream?.featureFlags ?? {},
+      platformConfig: upstream?.platformConfig ?? {},
+    });
   }
 
   if (path === '/api/admin/customers' && method === 'GET') {

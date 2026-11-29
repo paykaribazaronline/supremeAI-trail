@@ -2019,7 +2019,9 @@ export default function App() {
 
                           {activeTab === 'health-monitor' && <ControlCenterHealthMonitorView />}
 
-                          {activeTab === 'architecture-map' && <AdminArchitectureTopologyView />}
+                          {activeTab === 'architecture-map' && (
+                            <AdminArchitectureTopologyView onNavigateTab={handleSelectTab} />
+                          )}
 
                           {activeTab === 'github-pipeline' && <AdminGitHubPipelineView />}
 

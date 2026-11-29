@@ -329,9 +329,9 @@ async function startServer() {
     recordAudit,
   });
 
-  // Mandatory RBAC authentication & rate limit on `/api/admin`, `/api/v1/admin`, and `/api/schema-parity`
+  // Mandatory RBAC authentication & rate limit on `/api/admin`, `/api/v1/admin`, `/admin-api`, and `/api/schema-parity`
   app.use(
-    ['/api/admin', '/api/v1/admin'],
+    ['/api/admin', '/api/v1/admin', '/admin-api'],
     routeRateLimit(600, { scope: 'area' }),
     requireAdminMiddleware
   );

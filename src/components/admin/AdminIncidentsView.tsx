@@ -17,6 +17,16 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { adminIncidentService } from '../../services/adminIncidentService';
 import type {
   AdminIncident,
@@ -27,6 +37,12 @@ import { useAdminHealthSummary } from '../../hooks/useAdminHealthSummary';
 import { adminWriteErrorMessage, guardAdminAction } from '../../utils/adminGuard';
 import { toast } from '../../stores/useToastStore';
 import { DataSourceBadge } from '../common/DataSourceBadge';
+import {
+  AdminChartTooltip,
+  ADMIN_AXIS_TICK,
+  ADMIN_GRID_STROKE,
+  ADMIN_TOOLTIP_CURSOR,
+} from './AdminChartTooltip';
 import { timeAgo } from './AdminSessionsView';
 
 interface AdminIncidentsViewProps {
@@ -113,6 +129,13 @@ const SEVERITY_META: Record<
       'bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/30',
     Icon: Info,
   },
+};
+
+const SEVERITY_BAR_COLOR: Record<IncidentSeverity, string> = {
+  critical: '#f43f5e',
+  high: '#f97316',
+  medium: '#f59e0b',
+  low: '#0ea5e9',
 };
 
 export const SeverityBadge: React.FC<{ severity: IncidentSeverity }> = ({ severity }) => {
@@ -202,6 +225,22 @@ export const AdminIncidentsView: React.FC<AdminIncidentsViewProps> = ({ onNaviga
       resolved: incidents.filter((i) => i.status === 'resolved').length,
     };
   }, [incidents]);
+
+  const severityChartData = useMemo(
+    () =>
+      SEVERITIES.map((sev) => {
+        const matching = incidents.filter((i) => i.severity === sev);
+        const activeCount = matching.filter((i) => i.status !== 'resolved').length;
+        return {
+          severity: sev,
+          label: SEVERITY_META[sev].label,
+          count: matching.length,
+          activeCount,
+          fill: SEVERITY_BAR_COLOR[sev],
+        };
+      }),
+    [incidents]
+  );
 
   const filteredIncidents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -494,6 +533,134 @@ export const AdminIncidentsView: React.FC<AdminIncidentsViewProps> = ({ onNaviga
             );
           })}
         </div>
+
+        {/* Severity Distribution Bar Chart (Recharts) */}
+        <section
+          data-testid="incidents-severity-chart"
+          aria-label="Incidents grouped by severity level"
+          className="rounded-xl border theme-admin-card p-4 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Incidents by Severity
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Count grouped across Critical, High, Medium, and Low tiers — click any bar to filter
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {severityChartData.map((entry) => {
+                const isSelected = severityFilter === entry.severity;
+                return (
+                  <button
+                    key={entry.severity}
+                    type="button"
+                    data-testid={`severity-chart-chip-${entry.severity}`}
+                    aria-pressed={isSelected}
+                    onClick={() =>
+                      setSeverityFilter((prev) =>
+                        prev === entry.severity ? 'all' : entry.severity
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--theme-accent)] bg-[var(--theme-accent-soft)] text-slate-900 dark:text-white'
+                        : 'theme-admin-subtle text-slate-600 dark:text-slate-300 hover:border-[var(--theme-accent)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-xs shrink-0"
+                      style={{ backgroundColor: entry.fill }}
+                    />
+                    <span>{entry.label}</span>
+                    <span className="font-mono font-bold tabular-nums">{entry.count}</span>
+                  </button>
+                );
+              })}
+              {severityFilter !== 'all' && (
+                <button
+                  type="button"
+                  data-testid="severity-chart-clear"
+                  onClick={() => setSeverityFilter('all')}
+                  className="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="h-[185px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={severityChartData}
+                margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
+                onClick={(state) => {
+                  const activePayload = (
+                    state as {
+                      activePayload?: Array<{ payload?: { severity?: IncidentSeverity } }>;
+                    }
+                  )?.activePayload;
+                  const clickedSeverity = activePayload?.[0]?.payload?.severity;
+                  if (clickedSeverity) {
+                    setSeverityFilter((prev) =>
+                      prev === clickedSeverity ? 'all' : clickedSeverity
+                    );
+                  }
+                }}
+              >
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke={ADMIN_GRID_STROKE}
+                />
+                <XAxis
+                  dataKey="label"
+                  tick={ADMIN_AXIS_TICK}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={ADMIN_AXIS_TICK}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={ADMIN_TOOLTIP_CURSOR}
+                  content={
+                    <AdminChartTooltip
+                      subtitleFormatter={(_label, payload) => {
+                        const row = payload?.[0]?.payload as
+                          | { activeCount?: number }
+                          | undefined;
+                        return typeof row?.activeCount === 'number'
+                          ? `${row.activeCount} active (non-resolved)`
+                          : null;
+                      }}
+                      valueFormatter={(val) => [`${String(val)} incidents`, 'Total']}
+                      footerHint="Click bar to toggle severity filter"
+                    />
+                  }
+                />
+                <Bar dataKey="count" name="Incidents" radius={[6, 6, 0, 0]} maxBarSize={64}>
+                  {severityChartData.map((entry) => (
+                    <Cell
+                      key={entry.severity}
+                      fill={entry.fill}
+                      fillOpacity={
+                        severityFilter === 'all' || severityFilter === entry.severity ? 0.95 : 0.3
+                      }
+                      className="cursor-pointer"
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
 
         {/* Unlinked Live Health Issues Banner */}
         {unlinkedHealthIssues.length > 0 && (

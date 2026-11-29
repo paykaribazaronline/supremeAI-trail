@@ -119,6 +119,12 @@ describe('AdminMissionControlView (Level 0 Single-Screen Cockpit)', () => {
 
     fireEvent.click(screen.getByTestId('kpi-card-swarm-activity'));
     expect(onNavigate).toHaveBeenCalledWith('agent-swarm');
+
+    fireEvent.click(screen.getByTestId('kpi-card-incidents'));
+    expect(onNavigate).toHaveBeenCalledWith('incidents');
+
+    fireEvent.click(screen.getByTestId('open-topology-graph-btn'));
+    expect(onNavigate).toHaveBeenCalledWith('architecture-map');
   });
 
   it('formats relative time', () => {

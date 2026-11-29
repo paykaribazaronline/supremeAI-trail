@@ -138,6 +138,10 @@ describe('Sidebar chat search (replaces the All Conversations tab)', () => {
       // Theme button is moved inside popup (not cluttering the footer while closed)
       expect(screen.queryByTestId('mock-theme-popover')).toBeNull();
 
+      // Admin Console button is rendered directly in Sidebar (like Monthly Credits), outside popup
+      const adminBtn = screen.getByTestId('sidebar-admin-console-btn');
+      expect(adminBtn).toBeTruthy();
+
       // Monthly Credits redirects directly to Boost your limit (not user-billing)
       fireEvent.click(screen.getByTestId('sidebar-monthly-credits-btn'));
       expect(props.onSelectTab).toHaveBeenCalledWith('boost-limit');
@@ -153,7 +157,9 @@ describe('Sidebar chat search (replaces the All Conversations tab)', () => {
       // Clicking username opens the popup instead of jumping straight to Settings
       fireEvent.click(screen.getByTestId('sidebar-user-menu-trigger'));
       expect(props.onSelectTab).not.toHaveBeenCalledWith('user-settings');
-      expect(screen.getByTestId('sidebar-user-menu-popover')).toBeTruthy();
+      const popover = screen.getByTestId('sidebar-user-menu-popover');
+      expect(popover).toBeTruthy();
+      expect(popover.contains(adminBtn)).toBe(false);
       expect(screen.queryByTestId('profile-menu-shortcuts-btn')).toBeNull();
       expect(screen.getByTestId('profile-menu-theme-row')).toBeTruthy();
       expect(screen.getByTestId('mock-theme-popover')).toBeTruthy();
@@ -161,7 +167,6 @@ describe('Sidebar chat search (replaces the All Conversations tab)', () => {
       expect(screen.getByTestId('profile-menu-language-summary').textContent).toBe('English');
       expect(screen.queryByTestId('profile-menu-language-select')).toBeNull();
       expect(screen.queryByTestId('profile-menu-local-language-select')).toBeNull();
-      expect(screen.getByTestId('sidebar-admin-console-btn')).toBeTruthy();
       expect(screen.getByTestId('profile-menu-settings-btn')).toBeTruthy();
       expect(screen.getByTestId('mock-platform-downloads-card')).toBeTruthy();
 

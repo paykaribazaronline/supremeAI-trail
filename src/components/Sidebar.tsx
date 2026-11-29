@@ -678,7 +678,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ref={profileMenuRef}
           className="relative p-2.5 border-t border-[var(--theme-admin-border)] bg-transparent space-y-2"
         >
-          {/* User / Guest Profile Popup Menu (Shortcuts, Language, Admin Console, Settings, Get Apps & IDE) */}
+          {/* User / Guest Profile Popup Menu (Language, Theme, Settings, Get Apps & IDE) */}
           {profileMenuOpen && (
             <div
               data-testid="sidebar-user-menu-popover"
@@ -830,35 +830,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </div>
 
-              {/* Admin Console & Settings actions */}
+              {/* Settings action */}
               <div className="space-y-1">
-                {isAdminAccount && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="sidebar-admin-console-btn"
-                    onClick={() => {
-                      useAuthStore.setState({ currentRole: 'admin' });
-                      localStorage.setItem('supremeai_studio_user_role', 'admin');
-                      setProfileMenuOpen(false);
-                      onSelectTab('admin-overview');
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
-                      activeTab.startsWith('admin-') || activeTab === 'admin-overview'
-                        ? 'bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-400 font-semibold'
-                        : 'hover:bg-amber-500/10 text-amber-700 dark:text-amber-400 font-medium'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0" />
-                      <span>অ্যাডমিন কনসোল</span>
-                    </span>
-                    <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20">
-                      Admin
-                    </span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   role="menuitem"
@@ -1008,6 +981,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : (
             <>
+              {/* Direct Admin Console bar alongside Monthly Credits (outside popup) */}
+              {isAdminAccount && (
+                <button
+                  type="button"
+                  data-testid="sidebar-admin-console-btn"
+                  onClick={() => {
+                    useAuthStore.setState({ currentRole: 'admin' });
+                    localStorage.setItem('supremeai_studio_user_role', 'admin');
+                    onSelectTab('admin-overview');
+                  }}
+                  title={t.cpGroupAdmin}
+                  className={`w-full text-left px-1 py-1 rounded-md transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                    activeTab.startsWith('admin-') || activeTab === 'admin-overview'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0 text-[10px] font-medium">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">{t.cpGroupAdmin}</span>
+                  </span>
+                  <span className="text-[10px] font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
+                    Admin
+                  </span>
+                </button>
+              )}
+
               {/* Slim Monthly Quota Mini-Bar — redirects to Boost your limit (Free + Paid options) */}
               <button
                 type="button"
@@ -1032,7 +1032,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </button>
 
-              {/* Clean Profile Trigger (opens Popup Menu with Theme, Language, Admin & Settings) + Sign Out */}
+              {/* Clean Profile Trigger (opens Popup Menu with Theme, Language & Settings) + Sign Out */}
               <div className="flex items-center justify-between gap-1.5 pt-0.5">
                 <button
                   type="button"
