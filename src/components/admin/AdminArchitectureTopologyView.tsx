@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { env } from '../../config/env';
 import { useI18n } from '../../utils/i18n';
 import { DataSourceBadge } from '../common/DataSourceBadge';
@@ -13,6 +13,10 @@ import {
   RefreshCw,
   Layers,
   FileCode2,
+  Search,
+  ZoomIn,
+  ZoomOut,
+  LocateFixed,
   X,
 } from 'lucide-react';
 
@@ -444,15 +448,33 @@ const STATUS_COLOR: Record<string, string> = {
   unknown: '#64748b',
 };
 
+type IncidentStage = 'open' | 'acknowledged' | 'mitigated' | 'resolved';
+
+interface NodeIncident {
+  id: string;
+  nodeId: string;
+  stage: IncidentStage;
+  severity: 'critical' | 'warning';
+  summary: string;
+  updatedAt: number;
+}
+
 export const AdminArchitectureTopologyView: React.FC = () => {
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<TopologyViewMode>('full-ecosystem');
   const [healthMap, setHealthMap] = useState<Record<string, NodeHealth>>({});
+  const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>({});
   // বাংলা মন্তব্য: প্রোব-ফলাফলের সারসংক্ষেপ — ব্যাজ এটাই দেখায় (মিথ্যা "Live" নয়)।
   const [probeMeta, setProbeMeta] = useState<{ at?: number; error?: string; okCount?: number }>(
     {}
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<[string, string] | null>(null);
+  const [graphSearch, setGraphSearch] = useState('');
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [incidentsByNode, setIncidentsByNode] = useState<Record<string, NodeIncident>>({});
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [isProbing, setIsProbing] = useState<boolean>(false);
   const [lastProbeTime, setLastProbeTime] = useState<number>(Date.now());
   const [simulatedFailureIds, setSimulatedFailureIds] = useState<Set<string>>(new Set());
@@ -729,6 +751,16 @@ export const AdminArchitectureTopologyView: React.FC = () => {
     });
 
     setHealthMap(next);
+    setLatencyHistory((prev) => {
+      const updated = { ...prev };
+      for (const [id, h] of Object.entries(next)) {
+        if (typeof h.response_time_ms === 'number') {
+          const list = [...(updated[id] || []), h.response_time_ms];
+          updated[id] = list.slice(-8);
+        }
+      }
+      return updated;
+    });
     // বাংলা মন্তব্য: কয়টি নোড সত্যিই প্রোব সফল হয়েছে — সব ব্যর্থ হলে ব্যাজ DEGRADED।
     const okCount = Object.values(next).filter((h) => h.status === 'healthy').length;
     setProbeMeta({
@@ -744,6 +776,18 @@ export const AdminArchitectureTopologyView: React.FC = () => {
     const interval = setInterval(probeAllServices, 30000);
     return () => clearInterval(interval);
   }, [simulatedFailureIds]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const toggleSimulateFailure = (nodeId: string) => {
     setSimulatedFailureIds((prev) => {
@@ -786,6 +830,34 @@ export const AdminArchitectureTopologyView: React.FC = () => {
   }, [selectedNodeId]);
 
   const selectedHealth = selectedNodeId ? healthMap[selectedNodeId] : null;
+  const activeIncident = selectedNodeId ? incidentsByNode[selectedNodeId] : undefined;
+
+  const isNodeHighlighted = (node: ServiceNodeDef): boolean => {
+    const q = graphSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      node.name.toLowerCase().includes(q) ||
+      node.platform.toLowerCase().includes(q) ||
+      node.role.toLowerCase().includes(q);
+    if (!issuesOnly) return matchesSearch;
+    const st = healthMap[node.id]?.status;
+    return matchesSearch && (st === 'error' || st === 'warning');
+  };
+
+  const transitionIncident = (node: ServiceNodeDef, stage: IncidentStage) => {
+    const h = healthMap[node.id];
+    setIncidentsByNode((prev) => ({
+      ...prev,
+      [node.id]: {
+        id: prev[node.id]?.id || `inc_${node.id}_${Date.now()}`,
+        nodeId: node.id,
+        stage,
+        severity: h?.status === 'error' ? 'critical' : 'warning',
+        summary: h?.message || node.blastRadius,
+        updatedAt: Date.now(),
+      },
+    }));
+  };
 
   return (
     <div className="bg-slate-950/80 backdrop-blur-md border border-slate-800/80 rounded-2xl p-5 text-slate-100 shadow-2xl space-y-4">
@@ -957,11 +1029,126 @@ export const AdminArchitectureTopologyView: React.FC = () => {
           </table>
         </div>
       ) : (
-        <div className="relative rounded-xl border border-slate-800/80 bg-slate-900/60 overflow-hidden">
+        <div className="space-y-2.5">
+          {/* Graph UX Toolbar: Search (/), Issues-only filter, Zoom & Center */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-900/70 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+              <div className="relative flex-1 max-w-xs">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  data-testid="topology-graph-search"
+                  value={graphSearch}
+                  onChange={(e) => setGraphSearch(e.target.value)}
+                  placeholder="Filter services… (press /)"
+                  aria-label="Filter topology services"
+                  className="w-full pl-8 pr-3 py-1 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="topology-issues-only"
+                onClick={() => setIssuesOnly((v) => !v)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  issuesOnly
+                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Issues only
+              </button>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setZoomScale((z) => Math.max(0.75, +(z - 0.15).toFixed(2)))}
+                aria-label="Zoom out"
+                className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-400">
+                {Math.round(zoomScale * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomScale((z) => Math.min(1.6, +(z + 0.15).toFixed(2)))}
+                aria-label="Zoom in"
+                className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setZoomScale(1);
+                  setSelectedNodeId(null);
+                  setSelectedEdge(null);
+                }}
+                aria-label="Center graph view"
+                title="Center view"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+              >
+                <LocateFixed className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Center</span>
+              </button>
+            </div>
+          </div>
+
+          {selectedEdge && (() => {
+            const srcNode = activeNodes.find((n) => n.id === selectedEdge[0]);
+            const tgtNode = activeNodes.find((n) => n.id === selectedEdge[1]);
+            if (!srcNode || !tgtNode) return null;
+            return (
+              <div
+                data-testid="topology-edge-inspector"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-950/30 px-3 py-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-cyan-300 font-semibold">
+                    {srcNode.name} → {tgtNode.name}
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {tgtNode.port} · {tgtNode.healthPath}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNodeId(srcNode.id)}
+                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 hover:border-cyan-400 cursor-pointer"
+                  >
+                    Inspect {srcNode.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNodeId(tgtNode.id)}
+                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 hover:border-cyan-400 cursor-pointer"
+                  >
+                    Inspect {tgtNode.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEdge(null)}
+                    aria-label="Close edge inspector"
+                    className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+        <div className="relative rounded-xl border border-slate-800/80 bg-slate-900/60 overflow-auto">
           <svg
             viewBox={viewMode === 'render-mesh' ? '0 0 760 520' : '0 0 980 620'}
-            className="w-full h-auto max-h-[620px] select-none block"
-            style={{ background: 'radial-gradient(ellipse at center, #0d1527 0%, #080d1a 100%)' }}
+            className="w-full h-auto max-h-[620px] select-none block origin-top-left transition-transform"
+            style={{
+              background: 'radial-gradient(ellipse at center, #0d1527 0%, #080d1a 100%)',
+              transform: `scale(${zoomScale})`,
+            }}
           >
             {/* Background Grid Pattern */}
             <defs>
@@ -980,15 +1167,33 @@ export const AdminArchitectureTopologyView: React.FC = () => {
               const srcHealth = healthMap[sourceId];
               const tgtHealth = healthMap[targetId];
               const isBrokenEdge = srcHealth?.status === 'error' || tgtHealth?.status === 'error';
+              const isEdgeSelected =
+                selectedEdge?.[0] === sourceId && selectedEdge?.[1] === targetId;
 
-              const edgeColor = isBrokenEdge ? '#ef4444' : '#334155';
-              const strokeWidth = isBrokenEdge ? 2.5 : 1.5;
+              const edgeColor = isEdgeSelected
+                ? '#38bdf8'
+                : isBrokenEdge
+                  ? '#ef4444'
+                  : '#334155';
+              const strokeWidth = isEdgeSelected ? 3 : isBrokenEdge ? 2.5 : 1.5;
 
               const xOffset = viewMode === 'render-mesh' ? 65 : 70;
               const yOffset = viewMode === 'render-mesh' ? 30 : 31;
 
               return (
-                <g key={`edge-${idx}`}>
+                <g
+                  key={`edge-${idx}`}
+                  onClick={() => setSelectedEdge([sourceId, targetId])}
+                  className="cursor-pointer"
+                >
+                  <line
+                    x1={srcNode.x + xOffset}
+                    y1={srcNode.y + yOffset}
+                    x2={tgtNode.x + xOffset}
+                    y2={tgtNode.y + yOffset}
+                    stroke="transparent"
+                    strokeWidth={12}
+                  />
                   <line
                     x1={srcNode.x + xOffset}
                     y1={srcNode.y + yOffset}
@@ -997,7 +1202,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                     stroke={edgeColor}
                     strokeWidth={strokeWidth}
                     strokeDasharray={isBrokenEdge ? '4 3' : '6 4'}
-                    opacity={isBrokenEdge ? 0.95 : 0.6}
+                    opacity={isEdgeSelected || isBrokenEdge ? 0.95 : 0.6}
                   >
                     <animate
                       attributeName="stroke-dashoffset"
@@ -1017,6 +1222,7 @@ export const AdminArchitectureTopologyView: React.FC = () => {
               const status = h?.status || 'unknown';
               const isError = status === 'error';
               const isSelected = selectedNodeId === node.id;
+              const highlighted = isNodeHighlighted(node);
               const color = STATUS_COLOR[status];
 
               const cardWidth = viewMode === 'render-mesh' ? 130 : 140;
@@ -1027,7 +1233,8 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                   key={node.id}
                   transform={`translate(${node.x}, ${node.y})`}
                   onClick={() => setSelectedNodeId(node.id)}
-                  className="cursor-pointer transition-transform hover:scale-[1.03]"
+                  opacity={highlighted ? 1 : 0.25}
+                  className="cursor-pointer transition-opacity hover:opacity-100"
                 >
                   {/* Glowing Pulse Ring when Broken / Error */}
                   {isError && (
@@ -1131,9 +1338,10 @@ export const AdminArchitectureTopologyView: React.FC = () => {
             </span>
             <span className="text-slate-500 hidden sm:inline">|</span>
             <span className="text-cyan-400">
-              Click any service for deep diagnostic & fault simulation
+              Click any service or edge for diagnostics, latency & incident lifecycle
             </span>
           </div>
+        </div>
         </div>
       )}
 
@@ -1251,6 +1459,88 @@ export const AdminArchitectureTopologyView: React.FC = () => {
                 >
                   {selectedHealth?.message || 'Awaiting initial probe...'}
                 </p>
+              </div>
+
+              {/* Recent Live Probe Latency Samples */}
+              {(latencyHistory[selectedNode.id]?.length ?? 0) > 0 && (
+                <div>
+                  <span className="text-slate-500 font-mono uppercase text-[10px] block">
+                    Probe Latency History (ms)
+                  </span>
+                  <div className="mt-1 flex items-center gap-1.5 flex-wrap font-mono text-[10px]">
+                    {latencyHistory[selectedNode.id].map((ms, idx) => (
+                      <span
+                        key={idx}
+                        className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-cyan-300 tabular-nums"
+                      >
+                        {ms}ms
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Incident Lifecycle Workflow */}
+              <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 font-mono uppercase text-[10px]">
+                    Incident Lifecycle
+                  </span>
+                  {activeIncident && (
+                    <span
+                      data-testid="topology-incident-stage"
+                      className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                        activeIncident.stage === 'resolved'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : activeIncident.stage === 'mitigated'
+                            ? 'bg-cyan-500/20 text-cyan-300'
+                            : activeIncident.stage === 'acknowledged'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {activeIncident.stage}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(!activeIncident || activeIncident.stage === 'resolved') && (
+                    <button
+                      type="button"
+                      onClick={() => transitionIncident(selectedNode, 'open')}
+                      className="px-2 py-1 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Open Incident
+                    </button>
+                  )}
+                  {activeIncident?.stage === 'open' && (
+                    <button
+                      type="button"
+                      onClick={() => transitionIncident(selectedNode, 'acknowledged')}
+                      className="px-2 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Acknowledge
+                    </button>
+                  )}
+                  {(activeIncident?.stage === 'open' || activeIncident?.stage === 'acknowledged') && (
+                    <button
+                      type="button"
+                      onClick={() => transitionIncident(selectedNode, 'mitigated')}
+                      className="px-2 py-1 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Mitigate
+                    </button>
+                  )}
+                  {activeIncident && activeIncident.stage !== 'resolved' && (
+                    <button
+                      type="button"
+                      onClick={() => transitionIncident(selectedNode, 'resolved')}
+                      className="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Resolve
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>

@@ -127,22 +127,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isBanglaActive = isBanglaLanguage(appLanguage);
   const activeBanglaVariant = banglaVariantOf(appLanguage, ttsCfg.banglaAccent);
 
-  const handlePrimaryLanguageChange = (next: AppLanguage) => {
-    if (next === 'bn') {
-      if (!isBanglaLanguage(appLanguage)) setAppLanguage('bn');
-    } else {
-      setAppLanguage(next);
-    }
-  };
+  const [languageEditing, setLanguageEditing] = useState(false);
+  const [draftPrimaryLanguage, setDraftPrimaryLanguage] = useState<AppLanguage>(primaryLanguage);
+  const [draftBanglaVariant, setDraftBanglaVariant] = useState<BanglaVariantId>(activeBanglaVariant);
 
-  const handleBanglaVariantChange = (id: BanglaVariantId) => {
-    const next = applyBanglaVariant(id);
-    if (next.accent !== ttsCfg.banglaAccent) {
-      setTtsCfg(ttsService.setBanglaAccent(next.accent));
+  useEffect(() => {
+    if (!languageEditing) {
+      setDraftPrimaryLanguage(primaryLanguage);
+      setDraftBanglaVariant(activeBanglaVariant);
     }
-    if (next.language !== appLanguage) {
-      setAppLanguage(next.language);
+  }, [languageEditing, primaryLanguage, activeBanglaVariant]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) {
+      setLanguageEditing(false);
     }
+  }, [profileMenuOpen]);
+
+  const savedLanguageSummary = useMemo(() => {
+    const primaryOpt = primaryLanguageOptions().find((opt) => opt.value === primaryLanguage);
+    const primaryLabel = primaryOpt?.label || String(primaryLanguage);
+    if (!isBanglaActive) return primaryLabel;
+    const variantOpt = banglaVariantOptions().find((opt) => opt.value === activeBanglaVariant);
+    return variantOpt ? `${primaryLabel} > ${variantOpt.label}` : primaryLabel;
+  }, [primaryLanguage, isBanglaActive, activeBanglaVariant]);
+
+  const handleSaveLanguageSelection = () => {
+    if (draftPrimaryLanguage === 'bn') {
+      const next = applyBanglaVariant(draftBanglaVariant);
+      if (next.accent !== ttsCfg.banglaAccent) {
+        setTtsCfg(ttsService.setBanglaAccent(next.accent));
+      }
+      if (next.language !== appLanguage) {
+        setAppLanguage(next.language);
+      }
+    } else if (draftPrimaryLanguage !== appLanguage) {
+      setAppLanguage(draftPrimaryLanguage);
+    }
+    setLanguageEditing(false);
   };
 
   const toggleRecentChatsHidden = () => {
@@ -692,55 +714,103 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {/* Language & Local Language Hierarchy + Theme Switcher */}
               <div className="space-y-2">
                 <div className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-2 space-y-1.5">
-                  <label
-                    htmlFor="sidebar-profile-language-select"
-                    className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
-                  >
-                    <Globe className="w-3 h-3 theme-accent-text shrink-0" />
-                    <span>{t.languageSelectLabel}</span>
-                  </label>
-                  <select
-                    id="sidebar-profile-language-select"
-                    data-testid="profile-menu-language-select"
-                    aria-label={t.languageSelectLabel}
-                    value={primaryLanguage}
-                    onChange={(e) => handlePrimaryLanguageChange(e.target.value as AppLanguage)}
-                    className="w-full px-2 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[var(--theme-accent)] cursor-pointer"
-                  >
-                    {primaryLanguageOptions().map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                        {opt.description && opt.description !== opt.label
-                          ? ` · ${opt.description}`
-                          : ''}
-                      </option>
-                    ))}
-                  </select>
-
-                  {isBanglaActive && (
-                    <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1">
-                      <label
-                        htmlFor="sidebar-profile-local-language-select"
-                        className="block text-[10px] font-medium text-slate-500 dark:text-slate-400"
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={languageEditing ? 'sidebar-profile-language-select' : undefined}
+                      className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                    >
+                      <Globe className="w-3 h-3 theme-accent-text shrink-0" />
+                      <span>{t.languageSelectLabel}</span>
+                    </label>
+                    {!languageEditing && (
+                      <button
+                        type="button"
+                        data-testid="profile-menu-language-edit"
+                        onClick={() => {
+                          setDraftPrimaryLanguage(primaryLanguage);
+                          setDraftBanglaVariant(activeBanglaVariant);
+                          setLanguageEditing(true);
+                        }}
+                        className="text-[10px] font-semibold theme-accent-text hover:underline cursor-pointer"
                       >
-                        ↳ {t.banglaVariantLabel}
-                      </label>
+                        {isBanglaActive ? 'পরিবর্তন' : 'Change'}
+                      </button>
+                    )}
+                  </div>
+
+                  {!languageEditing ? (
+                    <div
+                      data-testid="profile-menu-language-summary"
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-950 text-xs font-medium text-slate-800 dark:text-slate-100"
+                    >
+                      <span className="truncate">{savedLanguageSummary}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
                       <select
-                        id="sidebar-profile-local-language-select"
-                        data-testid="profile-menu-local-language-select"
-                        aria-label={t.banglaVariantLabel}
-                        value={activeBanglaVariant}
-                        onChange={(e) =>
-                          handleBanglaVariantChange(e.target.value as BanglaVariantId)
-                        }
+                        id="sidebar-profile-language-select"
+                        data-testid="profile-menu-language-select"
+                        aria-label={t.languageSelectLabel}
+                        value={draftPrimaryLanguage}
+                        onChange={(e) => setDraftPrimaryLanguage(e.target.value as AppLanguage)}
                         className="w-full px-2 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[var(--theme-accent)] cursor-pointer"
                       >
-                        {banglaVariantOptions().map((opt) => (
+                        {primaryLanguageOptions().map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
+                            {opt.description && opt.description !== opt.label
+                              ? ` · ${opt.description}`
+                              : ''}
                           </option>
                         ))}
                       </select>
+
+                      {draftPrimaryLanguage === 'bn' && (
+                        <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1">
+                          <label
+                            htmlFor="sidebar-profile-local-language-select"
+                            className="block text-[10px] font-medium text-slate-500 dark:text-slate-400"
+                          >
+                            ↳ {t.banglaVariantLabel}
+                          </label>
+                          <select
+                            id="sidebar-profile-local-language-select"
+                            data-testid="profile-menu-local-language-select"
+                            aria-label={t.banglaVariantLabel}
+                            value={draftBanglaVariant}
+                            onChange={(e) =>
+                              setDraftBanglaVariant(e.target.value as BanglaVariantId)
+                            }
+                            className="w-full px-2 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[var(--theme-accent)] cursor-pointer"
+                          >
+                            {banglaVariantOptions().map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          data-testid="profile-menu-language-cancel"
+                          onClick={() => setLanguageEditing(false)}
+                          className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {isBanglaActive ? 'বাতিল' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="profile-menu-language-save"
+                          onClick={handleSaveLanguageSelection}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md theme-btn-primary text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>{draftPrimaryLanguage === 'bn' ? 'সেভ' : 'Save'}</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

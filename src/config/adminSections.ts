@@ -77,9 +77,15 @@ export const ADMIN_PRIMARY_GROUPS: readonly AdminPrimaryGroup[] = [
         sectionId: 'services',
       },
       {
+        tabId: 'incidents',
+        label: 'Incidents',
+        subtitle: 'Open, acknowledge, mitigate & resolve lifecycle',
+        sectionId: 'services',
+      },
+      {
         tabId: 'alerts',
         label: 'Alerts & Telegram Ops',
-        subtitle: 'Alert channels, incidents & Telegram bot ops',
+        subtitle: 'Alert channels, events & Telegram bot ops',
         sectionId: 'services',
       },
       {
@@ -336,9 +342,14 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
         dataListLabel: 'Service dependency & integration graph',
       },
       {
+        id: 'incidents',
+        label: 'Incidents',
+        dataListLabel: 'Incident lifecycle (Open, Acknowledged, Mitigated, Resolved) & severity tracking',
+      },
+      {
         id: 'alerts',
         label: 'Alerts',
-        dataListLabel: 'Alert channels & open incident events',
+        dataListLabel: 'Alert channels & open alert events',
       },
     ],
   },

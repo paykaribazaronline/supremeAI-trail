@@ -145,6 +145,9 @@ const AdminFinOpsView = React.lazy(() =>
 const AdminSessionsView = React.lazy(() =>
   import('./components/admin/AdminSessionsView').then((m) => ({ default: m.AdminSessionsView }))
 );
+const AdminIncidentsView = React.lazy(() =>
+  import('./components/admin/AdminIncidentsView').then((m) => ({ default: m.AdminIncidentsView }))
+);
 const AdminAlertsView = React.lazy(() =>
   import('./components/admin/AdminAlertsView').then((m) => ({ default: m.AdminAlertsView }))
 );
@@ -2008,6 +2011,9 @@ export default function App() {
                           {activeTab === 'backups' && <AdminBackupsView />}
                           {activeTab === 'usage-limits' && <AdminFinOpsView />}
                           {activeTab === 'sessions' && <AdminSessionsView />}
+                          {activeTab === 'incidents' && (
+                            <AdminIncidentsView onNavigateTab={handleSelectTab} />
+                          )}
                           {activeTab === 'alerts' && <AdminAlertsView />}
                           {activeTab === 'packages' && <AdminPackagesView />}
 

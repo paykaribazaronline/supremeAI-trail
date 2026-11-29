@@ -157,25 +157,44 @@ describe('Sidebar chat search (replaces the All Conversations tab)', () => {
       expect(screen.queryByTestId('profile-menu-shortcuts-btn')).toBeNull();
       expect(screen.getByTestId('profile-menu-theme-row')).toBeTruthy();
       expect(screen.getByTestId('mock-theme-popover')).toBeTruthy();
-      expect(screen.getByTestId('profile-menu-language-select')).toBeTruthy();
+      // Collapsed saved summary shown initially; dropdowns hidden until Change is clicked
+      expect(screen.getByTestId('profile-menu-language-summary').textContent).toBe('English');
+      expect(screen.queryByTestId('profile-menu-language-select')).toBeNull();
       expect(screen.queryByTestId('profile-menu-local-language-select')).toBeNull();
       expect(screen.getByTestId('sidebar-admin-console-btn')).toBeTruthy();
       expect(screen.getByTestId('profile-menu-settings-btn')).toBeTruthy();
       expect(screen.getByTestId('mock-platform-downloads-card')).toBeTruthy();
 
-      // Selecting Bangla reveals the Local Language hierarchy dropdown
+      // Clicking Change opens main language select; selecting Bangla reveals sub-language select
+      fireEvent.click(screen.getByTestId('profile-menu-language-edit'));
       fireEvent.change(screen.getByTestId('profile-menu-language-select'), {
         target: { value: 'bn' },
       });
-      expect(useAppPreferencesStore.getState().language).toBe('bn');
+      // Not committed yet until Save is clicked
+      expect(useAppPreferencesStore.getState().language).toBe('en');
       const localSelect = screen.getByTestId('profile-menu-local-language-select');
       expect(localSelect).toBeTruthy();
 
-      // Selecting regional Bangla variant updates store / TTS accent cleanly
       fireEvent.change(localSelect, { target: { value: 'bn-ctg' } });
+      fireEvent.click(screen.getByTestId('profile-menu-language-save'));
+
       expect(useAppPreferencesStore.getState().language).toBe('bn-ctg');
-      fireEvent.change(localSelect, { target: { value: 'bn-in' } });
+      expect(screen.queryByTestId('profile-menu-language-select')).toBeNull();
+      expect(screen.queryByTestId('profile-menu-local-language-select')).toBeNull();
+      expect(screen.getByTestId('profile-menu-language-summary').textContent).toBe(
+        'বাংলা > চাটগাঁইয়া'
+      );
+
+      // Re-open edit to pick Kolkata Bangla accent and Save
+      fireEvent.click(screen.getByTestId('profile-menu-language-edit'));
+      fireEvent.change(screen.getByTestId('profile-menu-local-language-select'), {
+        target: { value: 'bn-in' },
+      });
+      fireEvent.click(screen.getByTestId('profile-menu-language-save'));
       expect(ttsService.getConfig().banglaAccent).toBe('bn-in');
+      expect(screen.getByTestId('profile-menu-language-summary').textContent).toBe(
+        'বাংলা > প্রমিত বাংলা (কলকাতা)'
+      );
 
       // Settings button inside popup navigates to user-settings and closes popup
       fireEvent.click(screen.getByTestId('profile-menu-settings-btn'));
