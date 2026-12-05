@@ -1,163 +1,158 @@
-/**
- * Form & Input Validation Utilities
- * Type-safe client-side validation rules with descriptive human-friendly error messages.
- */
-
-export interface ValidationResult {
+export interface FormValidationResult {
   isValid: boolean;
   errors: Record<string, string>;
 }
 
-// 1. Validate API Key Generation Input
-export interface ApiKeyFormValues {
-  name: string;
-  rpm: number;
-  permissions: string[];
-}
-
-export function validateApiKeyForm(values: ApiKeyFormValues): ValidationResult {
-  const errors: Record<string, string> = {};
-
-  if (!values.name || !values.name.trim()) {
-    errors.name = 'Key identifier name is required.';
-  } else if (values.name.trim().length < 3) {
-    errors.name = 'Key name must be at least 3 characters.';
-  } else if (values.name.trim().length > 60) {
-    errors.name = 'Key name cannot exceed 60 characters.';
-  }
-
-  if (typeof values.rpm !== 'number' || isNaN(values.rpm)) {
-    errors.rpm = 'Rate limit must be a valid number.';
-  } else if (values.rpm < 10) {
-    errors.rpm = 'Minimum rate limit is 10 requests per minute.';
-  } else if (values.rpm > 10000) {
-    errors.rpm = 'Maximum rate limit is 10,000 requests per minute.';
-  }
-
-  if (!values.permissions || values.permissions.length === 0) {
-    errors.permissions = 'Select at least one scoped permission for this key.';
-  }
-
-  return {
-    isValid: Object.keys(errors).length === 0,
-    errors,
-  };
-}
-
-// 2. Validate Webhook Endpoint Input
-export interface WebhookFormValues {
-  name: string;
-  url: string;
-  events: string[];
-}
-
-export function validateWebhookForm(values: WebhookFormValues): ValidationResult {
-  const errors: Record<string, string> = {};
-
-  if (!values.name || !values.name.trim()) {
-    errors.name = 'Webhook endpoint name is required.';
-  } else if (values.name.trim().length < 3) {
-    errors.name = 'Webhook name must be at least 3 characters.';
-  }
-
-  if (!values.url || !values.url.trim()) {
-    errors.url = 'Destination URL is required.';
-  } else {
-    const trimmed = values.url.trim();
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        errors.url = 'URL must start with https:// or http://';
-      }
-    } catch {
-      errors.url = 'Enter a valid URL (e.g. https://api.mycompany.com/webhooks).';
-    }
-  }
-
-  if (!values.events || values.events.length === 0) {
-    errors.events = 'Select at least one trigger event.';
-  }
-
-  return {
-    isValid: Object.keys(errors).length === 0,
-    errors,
-  };
-}
-
-// 3. Validate Knowledge Base File Input
 export interface FileValidationResult {
   isValid: boolean;
   error?: string;
-  fileSizeBytes: number;
-  estimatedTokens: number;
+  extension: string;
+  sizeBytes: number;
+  sizeLabel: string;
   formattedSize: string;
+  estimatedTokens: number;
+}
+
+export function validateApiKeyForm(input: {
+  name: string;
+  rpm: number;
+  permissions: string[];
+}): FormValidationResult {
+  const errors: Record<string, string> = {};
+  const trimmedName = String(input.name || '').trim();
+  if (!trimmedName || trimmedName.length < 2) {
+    errors.name = 'Key name must be at least 2 characters.';
+  } else if (trimmedName.length > 80) {
+    errors.name = 'Key name must be under 80 characters.';
+  }
+
+  if (!Number.isFinite(input.rpm) || input.rpm < 1 || input.rpm > 10_000) {
+    errors.rpm = 'Rate limit must be between 1 and 10,000 RPM.';
+  }
+
+  if (!Array.isArray(input.permissions) || input.permissions.length === 0) {
+    errors.permissions = 'Select at least one permission scope.';
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+export function validateWebhookForm(input: {
+  name: string;
+  url: string;
+  events: string[];
+}): FormValidationResult {
+  const errors: Record<string, string> = {};
+  const trimmedName = String(input.name || '').trim();
+  if (!trimmedName || trimmedName.length < 2) {
+    errors.name = 'Webhook name must be at least 2 characters.';
+  }
+
+  const trimmedUrl = String(input.url || '').trim();
+  try {
+    const parsed = new URL(trimmedUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      errors.url = 'Webhook URL must use http:// or https://.';
+    }
+  } catch {
+    errors.url = 'Enter a valid webhook endpoint URL.';
+  }
+
+  if (!Array.isArray(input.events) || input.events.length === 0) {
+    errors.events = 'Select at least one webhook event.';
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+const MAX_KNOWLEDGE_FILE_BYTES = 25 * 1024 * 1024;
+const ALLOWED_KNOWLEDGE_EXTENSIONS = new Set([
+  '.txt',
+  '.md',
+  '.markdown',
+  '.pdf',
+  '.docx',
+  '.pptx',
+  '.xlsx',
+  '.csv',
+  '.tsv',
+  '.json',
+  '.jsonl',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.html',
+  '.css',
+  '.js',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.py',
+  '.rs',
+  '.go',
+  '.sh',
+  '.sql',
+  '.zip',
+  '.log',
+]);
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function validateKnowledgeFile(file: File): FileValidationResult {
-  const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-  const ALLOWED_EXTENSIONS = [
-    '.md',
-    '.txt',
-    '.json',
-    '.jsonl',
-    '.pdf',
-    '.csv',
-    '.tsv',
-    '.docx',
-    '.xlsx',
-    '.pptx',
-    '.zip',
-    '.sql',
-    '.yaml',
-    '.yml',
-    '.ts',
-    '.tsx',
-    '.js',
-    '.jsx',
-    '.py',
-    '.rs',
-    '.go',
-    '.sh',
-    '.html',
-    '.css',
-  ];
+  const ext = file.name.includes('.') ? '.' + (file.name.split('.').pop() || '').toLowerCase() : '';
+  const sizeBytes = Number(file.size) || 0;
+  const sizeLabel = formatBytes(sizeBytes);
+  const estimatedTokens = sizeBytes > 0 ? Math.max(1, Math.ceil(sizeBytes / 4)) : 0;
 
-  const extension = '.' + (file.name.split('.').pop() || '').toLowerCase();
-  const fileSizeBytes = file.size;
-
-  const formattedSize =
-    fileSizeBytes < 1024
-      ? `${fileSizeBytes} B`
-      : fileSizeBytes < 1024 * 1024
-        ? `${(fileSizeBytes / 1024).toFixed(1)} KB`
-        : `${(fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`;
-
-  if (!ALLOWED_EXTENSIONS.includes(extension)) {
+  if (sizeBytes <= 0) {
     return {
       isValid: false,
-      error: `Unsupported format (${extension}). Supported types: ${ALLOWED_EXTENSIONS.join(', ')}`,
-      fileSizeBytes,
-      estimatedTokens: 0,
-      formattedSize,
+      error: 'Selected file is empty.',
+      extension: ext,
+      sizeBytes,
+      sizeLabel,
+      formattedSize: sizeLabel,
+      estimatedTokens,
     };
   }
-
-  if (fileSizeBytes > MAX_FILE_SIZE) {
+  if (sizeBytes > MAX_KNOWLEDGE_FILE_BYTES) {
     return {
       isValid: false,
-      error: `File exceeds maximum allowed size of 10 MB (current: ${formattedSize}).`,
-      fileSizeBytes,
-      estimatedTokens: 0,
-      formattedSize,
+      error: `File exceeds the 25 MB limit (${sizeLabel}).`,
+      extension: ext,
+      sizeBytes,
+      sizeLabel,
+      formattedSize: sizeLabel,
+      estimatedTokens,
     };
   }
-
-  const estimatedTokens = Math.ceil(fileSizeBytes / 4);
-
+  if (ext && !ALLOWED_KNOWLEDGE_EXTENSIONS.has(ext)) {
+    return {
+      isValid: false,
+      error: `Unsupported file type (${ext}).`,
+      extension: ext,
+      sizeBytes,
+      sizeLabel,
+      formattedSize: sizeLabel,
+      estimatedTokens,
+    };
+  }
   return {
     isValid: true,
-    fileSizeBytes,
+    extension: ext || '.txt',
+    sizeBytes,
+    sizeLabel,
+    formattedSize: sizeLabel,
     estimatedTokens,
-    formattedSize,
   };
 }

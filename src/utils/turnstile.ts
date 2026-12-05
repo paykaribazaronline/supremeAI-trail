@@ -1,31 +1,19 @@
-/**
- * Cloudflare Turnstile helpers for the sign-in / sign-up form.
- *
- * বাংলা: এজ (`/api/auth/captcha-config`) থেকে পাবলিক site key আনা হয়। কী না থাকলে,
- * অথবা Desktop/Mobile/VS Code অ্যাপে (যেখানে Turnstile চলে না) widget দেখানো হয় না —
- * তখন লগইন আগের মতোই কাজ করে।
- */
-
-import { env, isEmbeddedAppOrigin } from '../config/env';
-
-export const TURNSTILE_SCRIPT_URL =
-  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-export const TURNSTILE_TOKEN_HEADER = 'X-Turnstile-Token';
+import { resolveApiUrl } from '../config/env';
 
 export interface TurnstileRenderOptions {
   sitekey: string;
+  theme?: 'light' | 'dark' | 'auto';
+  appearance?: 'always' | 'execute' | 'interaction-only';
+  size?: 'normal' | 'compact' | 'flexible';
   callback?: (token: string) => void;
   'expired-callback'?: () => void;
   'error-callback'?: () => void;
-  theme?: 'auto' | 'light' | 'dark';
-  appearance?: 'always' | 'execute' | 'interaction-only';
-  size?: 'normal' | 'flexible' | 'compact';
 }
 
 export interface TurnstileApi {
   render: (container: HTMLElement, options: TurnstileRenderOptions) => string;
   remove: (widgetId: string) => void;
-  reset: (widgetId?: string) => void;
+  reset?: (widgetId?: string) => void;
 }
 
 declare global {
@@ -34,67 +22,81 @@ declare global {
   }
 }
 
-let siteKeyPromise: Promise<string> | null = null;
-let scriptPromise: Promise<TurnstileApi> | null = null;
+export const TURNSTILE_TOKEN_HEADER = 'X-Turnstile-Token';
+const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
-/** Turnstile only runs on real web hostnames, never in embedded shells or mock mode. */
-export function isTurnstileSupportedHere(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (env.isMockEnabled) return false;
-  return !isEmbeddedAppOrigin();
-}
+let cachedSiteKeyPromise: Promise<string> | null = null;
+let scriptLoadPromise: Promise<TurnstileApi> | null = null;
 
-export function fetchTurnstileSiteKey(fetchImpl: typeof fetch = fetch): Promise<string> {
-  if (!isTurnstileSupportedHere()) return Promise.resolve('');
-  if (!siteKeyPromise) {
-    siteKeyPromise = fetchImpl('/api/auth/captcha-config', {
-      headers: { Accept: 'application/json' },
-      credentials: 'same-origin',
-    })
-      .then(async (res) => {
-        if (!res.ok) return '';
-        const data = (await res.json().catch(() => null)) as {
-          enabled?: unknown;
-          siteKey?: unknown;
-        } | null;
-        return data?.enabled === true && typeof data.siteKey === 'string' ? data.siteKey : '';
-      })
-      .catch(() => '');
-  }
-  return siteKeyPromise;
+export function fetchTurnstileSiteKey(): Promise<string> {
+  if (cachedSiteKeyPromise) return cachedSiteKeyPromise;
+  cachedSiteKeyPromise = (async () => {
+    try {
+      const res = await fetch(resolveApiUrl('/api/auth/captcha-config'), {
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return '';
+      const data = (await res.json().catch(() => null)) as {
+        enabled?: boolean;
+        siteKey?: string;
+      } | null;
+      if (data?.enabled && typeof data.siteKey === 'string' && data.siteKey.trim()) {
+        return data.siteKey.trim();
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  })();
+  return cachedSiteKeyPromise;
 }
 
 export function loadTurnstileScript(): Promise<TurnstileApi> {
   if (typeof window !== 'undefined' && window.turnstile) {
     return Promise.resolve(window.turnstile);
   }
-  if (!scriptPromise) {
-    scriptPromise = new Promise<TurnstileApi>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = TURNSTILE_SCRIPT_URL;
-      script.async = true;
-      script.defer = true;
-      script.onload = () => {
-        if (window.turnstile) resolve(window.turnstile);
-        else reject(new Error('Turnstile failed to initialise'));
-      };
-      script.onerror = () => {
-        scriptPromise = null;
-        reject(new Error('Turnstile script failed to load'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return scriptPromise;
+  if (scriptLoadPromise) return scriptLoadPromise;
+
+  scriptLoadPromise = new Promise<TurnstileApi>((resolve, reject) => {
+    if (typeof document === 'undefined') {
+      reject(new Error('Turnstile requires a browser document.'));
+      return;
+    }
+    const existing = document.querySelector<HTMLScriptElement>(
+      `script[src^="${TURNSTILE_SCRIPT_SRC.split('?')[0]}"]`
+    );
+    const finish = () => {
+      if (window.turnstile) resolve(window.turnstile);
+      else reject(new Error('Turnstile API failed to initialize.'));
+    };
+    if (existing) {
+      if (window.turnstile) {
+        resolve(window.turnstile);
+        return;
+      }
+      existing.addEventListener('load', finish, { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Turnstile script.')), {
+        once: true,
+      });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = TURNSTILE_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = finish;
+    script.onerror = () => {
+      scriptLoadPromise = null;
+      reject(new Error('Failed to load Turnstile script.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return scriptLoadPromise;
 }
 
-/** Request headers carrying the captcha token, or none when there is no token. */
 export function captchaHeaders(token?: string | null): Record<string, string> {
-  return token ? { [TURNSTILE_TOKEN_HEADER]: token } : {};
-}
-
-/** Test-only: clear cached promises. */
-export function resetTurnstileCacheForTests(): void {
-  siteKeyPromise = null;
-  scriptPromise = null;
+  const cleaned = typeof token === 'string' ? token.trim() : '';
+  return cleaned ? { [TURNSTILE_TOKEN_HEADER]: cleaned } : {};
 }

@@ -100,6 +100,177 @@ export function normalizeProxyParentOrigin(rawOrigin?: string | null): string {
   return '';
 }
 
+// বাংলা মন্তব্য: রিভার্স প্রক্সি বা নেস্টেড প্রিভিউ ফ্রেম থেকে সঠিক প্যারেন্ট অরিজিন নির্ধারণ
+export function resolveProxyParentOrigin(sources: {
+  originHeader?: string | null;
+  explicitParentOrigin?: string | null;
+  refererHeader?: string | null;
+  fallbackOrigin?: string | null;
+}): string {
+  return (
+    normalizeProxyParentOrigin(sources.originHeader) ||
+    normalizeProxyParentOrigin(sources.explicitParentOrigin) ||
+    normalizeProxyParentOrigin(sources.refererHeader) ||
+    normalizeProxyParentOrigin(sources.fallbackOrigin)
+  );
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Rewrites relative url(...) and @import paths inside a fetched stylesheet so
+ * that inlining the CSS inside an about:srcdoc iframe resolves fonts, icons,
+ * and background images against the stylesheet's original URL.
+ */
+export function rewriteCssAssetUrls(cssText: string, stylesheetUrl: string): string {
+  const resolveAsset = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://')
+    ) {
+      return trimmed;
+    }
+    try {
+      const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+      return new URL(normalized, stylesheetUrl).toString();
+    } catch {
+      return trimmed;
+    }
+  };
+
+  return cssText
+    .replace(
+      /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi,
+      (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+        const raw = dq ?? sq ?? bare ?? '';
+        const resolved = resolveAsset(raw);
+        return `url("${resolved.replace(/"/g, '\\"')}")`;
+      }
+    )
+    .replace(
+      /@import\s+(?:"([^"]+)"|'([^']+)')/gi,
+      (_match, dq: string | undefined, sq: string | undefined) => {
+        const raw = dq ?? sq ?? '';
+        const resolved = resolveAsset(raw);
+        return `@import "${resolved.replace(/"/g, '\\"')}"`;
+      }
+    );
+}
+
+interface InlineStylesheetOptions {
+  maxSheets?: number;
+  timeoutMs?: number;
+  maxBytesPerSheet?: number;
+}
+
+/**
+ * Fetches external `<link rel="stylesheet">` assets server-side via the caller's
+ * SSRF-checked fetcher and inlines them as `<style>` blocks so sites sending
+ * strict CORP (`Cross-Origin-Resource-Policy: same-origin`) or CORS headers
+ * render accurately inside sandboxed `srcDoc` iframes.
+ */
+export async function inlineProxiedStylesheets(
+  rawHtml: string,
+  finalUrl: string,
+  fetchStylesheet: (url: URL, signal: AbortSignal) => Promise<Response | null>,
+  options: InlineStylesheetOptions = {}
+): Promise<string> {
+  const maxSheets = options.maxSheets ?? 8;
+  const timeoutMs = options.timeoutMs ?? 3500;
+  const maxBytesPerSheet = options.maxBytesPerSheet ?? 400_000;
+
+  const linkRegex = /<link\b[^>]*>/gi;
+  const matches: Array<{ fullTag: string; href: string; media: string | null }> = [];
+  const seenUrls = new Set<string>();
+
+  for (const match of rawHtml.matchAll(linkRegex)) {
+    if (matches.length >= maxSheets) break;
+    const tag = match[0];
+    const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const relVal = (relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? '').toLowerCase();
+    if (!relVal.split(/\s+/).includes('stylesheet')) continue;
+
+    const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rawHref = decodeBasicEntities(hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '');
+    if (!rawHref || rawHref.startsWith('data:') || rawHref.startsWith('javascript:')) continue;
+
+    let resolvedHref: string;
+    try {
+      const normalized = rawHref.startsWith('//') ? `https:${rawHref}` : rawHref;
+      const parsed = new URL(normalized, finalUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      resolvedHref = parsed.toString();
+    } catch {
+      continue;
+    }
+
+    if (seenUrls.has(resolvedHref)) continue;
+    seenUrls.add(resolvedHref);
+
+    const mediaMatch = tag.match(/\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const media = (mediaMatch?.[1] ?? mediaMatch?.[2] ?? mediaMatch?.[3] ?? '').trim() || null;
+    matches.push({ fullTag: tag, href: resolvedHref, media });
+  }
+
+  if (matches.length === 0) return rawHtml;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const replacements = new Map<string, string>();
+
+  try {
+    await Promise.all(
+      matches.map(async (item) => {
+        try {
+          const parsedUrl = new URL(item.href);
+          const res = await fetchStylesheet(parsedUrl, controller.signal);
+          if (!res || !res.ok) return;
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct && !ct.includes('css') && !ct.includes('text/plain') && !ct.includes('octet-stream')) {
+            return;
+          }
+          const cssText = await res.text();
+          if (!cssText || cssText.length > maxBytesPerSheet) return;
+          const rewritten = rewriteCssAssetUrls(cssText, item.href).replace(
+            /<\/style/gi,
+            '<\\/style'
+          );
+          const mediaAttr = item.media ? ` media="${escapeHtmlAttr(item.media)}"` : '';
+          replacements.set(
+            item.fullTag,
+            `<style data-proxied-href="${escapeHtmlAttr(item.href)}"${mediaAttr}>${rewritten}</style>`
+          );
+        } catch {
+          // Leave original <link> tag intact as graceful fallback
+        }
+      })
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (replacements.size === 0) return rawHtml;
+
+  let result = rawHtml;
+  for (const [originalTag, styleTag] of replacements.entries()) {
+    result = result.replace(originalTag, () => styleTag);
+  }
+  return result;
+}
+
 export function buildSrcdocRuntimeShims(
   finalUrl: string,
   parentOrigin?: string | null
@@ -109,14 +280,15 @@ export function buildSrcdocRuntimeShims(
 } {
   const safeBase = escapeHtmlAttr(finalUrl);
   const targetOriginLiteral = JSON.stringify(normalizeProxyParentOrigin(parentOrigin));
-  // বাংলা মন্তব্য: postToHost হেল্পার নিশ্চিত করে যে কেবল top-level host উইন্ডোতে এবং নির্ধারিত targetOrigin-এ মেসেজ যাবে (nested 3rd-party frame লিক বন্ধ)
+  // বাংলা মন্তব্য: postToHost হেল্পার হোস্ট উইন্ডোতে নির্ধারিত targetOrigin-এ মেসেজ পাঠায় (নেস্টেড প্রিভিউ ফ্রেমেও সচল থাকে)
   const postToHostHelper =
     `var _hostOrigin=${targetOriginLiteral};` +
     `function _resolveTargetOrigin(){if(_hostOrigin)return _hostOrigin;try{if(document.referrer){var r=new URL(document.referrer).origin;if(r&&r!=='null')return r;}}catch(_){}try{if(window.location&&window.location.origin&&window.location.origin!=='null')return window.location.origin;}catch(_){}return '*';}` +
-    `function postToHost(msg){try{if(window.parent!==window.top||window.parent===window)return;window.parent.postMessage(msg,_resolveTargetOrigin());}catch(_){}}`;
+    `function postToHost(msg){try{if(!window.parent||window.parent===window)return;window.parent.postMessage(msg,_resolveTargetOrigin());}catch(_){}}`;
 
   const headInject =
     `<base href="${safeBase}" />` +
+    `<meta name="referrer" content="no-referrer" />` +
     `<script>(function(){` +
     postToHostHelper +
     `try{var _ls=window.localStorage;}catch(_e){` +
@@ -124,6 +296,11 @@ export function buildSrcdocRuntimeShims(
     `try{Object.defineProperty(window,'localStorage',{value:fake,configurable:true});}catch(_){}` +
     `try{Object.defineProperty(window,'sessionStorage',{value:fake,configurable:true});}catch(_){}` +
     `}` +
+    `try{var _c=document.cookie;}catch(_ce){` +
+    `var _jar=Object.create(null);` +
+    `try{Object.defineProperty(document,'cookie',{configurable:true,get:function(){return Object.keys(_jar).map(function(k){return k+'='+_jar[k];}).join('; ');},set:function(v){var pair=String(v||'').split(';')[0];var eq=pair.indexOf('=');if(eq>0){var k=pair.slice(0,eq).trim();var val=pair.slice(eq+1).trim();if(k){_jar[k]=val;postToHost({channel:'supremeai-browser',type:'cookies-captured',cookies:Object.keys(_jar).map(function(ck){return ck+'='+_jar[ck];}).join('; ')});}}}});}catch(_){}` +
+    `}` +
+    `try{var NativeURL=window.URL;if(NativeURL){var SafeURL=function(u,b){var baseArg=b;if(typeof baseArg==='string'&&(baseArg==='about:srcdoc'||baseArg==='about:blank'||baseArg.indexOf('about:srcdoc')===0)){baseArg=document.baseURI;}return arguments.length>1?new NativeURL(u,baseArg):new NativeURL(u);};SafeURL.prototype=NativeURL.prototype;SafeURL.createObjectURL=NativeURL.createObjectURL?NativeURL.createObjectURL.bind(NativeURL):undefined;SafeURL.revokeObjectURL=NativeURL.revokeObjectURL?NativeURL.revokeObjectURL.bind(NativeURL):undefined;SafeURL.canParse=NativeURL.canParse?NativeURL.canParse.bind(NativeURL):undefined;window.URL=SafeURL;}}catch(_){}` +
     `try{var origPush=history.pushState.bind(history);history.pushState=function(s,t,u){try{return origPush(s,t,u);}catch(_){}};}catch(_){}` +
     `try{var origReplace=history.replaceState.bind(history);history.replaceState=function(s,t,u){try{return origReplace(s,t,u);}catch(_){}};}catch(_){}` +
     `try{window.open=function(u){if(typeof u==='string'&&u){try{postToHost({channel:'supremeai-browser',type:'navigate',href:new URL(u,document.baseURI).toString()});}catch(_){}}return null;};}catch(_){}` +
@@ -143,11 +320,27 @@ export function buildSrcdocRuntimeShims(
     `postToHost({channel:'supremeai-browser',type:'proxy-rpc',requestId:id,url:url,method:method||'GET',headers:headers||{},body:body});` +
     `});` +
     `}` +
+    `var imgRetryCount=0;` +
+    `document.addEventListener('error',function(ev){` +
+    `var el=ev&&ev.target;if(!el||el.tagName!=='IMG')return;` +
+    `if(imgRetryCount>=24||(el.dataset&&el.dataset.proxyImgRetried))return;` +
+    `var rawSrc=el.getAttribute('src')||el.currentSrc||'';` +
+    `if(!rawSrc||rawSrc.startsWith('data:')||rawSrc.startsWith('blob:'))return;` +
+    `if(el.dataset)el.dataset.proxyImgRetried='1';` +
+    `imgRetryCount++;` +
+    `try{` +
+    `var resolvedImg=new URL(rawSrc.startsWith('//')?'https:'+rawSrc:rawSrc,document.baseURI).toString();` +
+    `if(!resolvedImg.startsWith('http://')&&!resolvedImg.startsWith('https://'))return;` +
+    `sendProxyRpc(resolvedImg,'GET',{Accept:'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'}).then(function(res){` +
+    `if(res&&res.dataUrl){el.removeAttribute('srcset');el.src=res.dataUrl;}` +
+    `}).catch(function(){});` +
+    `}catch(_){}` +
+    `},true);` +
     `function normalizeHeadersObj(h){var out={};if(!h)return out;if(typeof Headers!=='undefined'&&h instanceof Headers){h.forEach(function(v,k){out[k]=v;});return out;}if(Array.isArray(h)){h.forEach(function(p){if(p&&p.length>=2)out[String(p[0])]=String(p[1]);});return out;}if(typeof h==='object'){Object.keys(h).forEach(function(k){out[k]=String(h[k]);});}return out;}` +
     `var origFetch=typeof window.fetch==='function'?window.fetch.bind(window):null;` +
     `window.fetch=function(input,init){` +
     `try{` +
-    `var rawUrl=typeof input==='string'?input:(input&&input.url?input.url:'');` +
+    `var rawUrl=typeof input==='string'?input:(input&&typeof input==='object'?(input.href||input.url||''):'');` +
     `if(!rawUrl||rawUrl.startsWith('data:')||rawUrl.startsWith('blob:')||rawUrl.startsWith('about:')){return origFetch?origFetch(input,init):Promise.reject(new Error('Fetch unavailable'));}` +
     `var resolved=new URL(rawUrl,document.baseURI).toString();` +
     `var method=(init&&init.method)||(input&&typeof input==='object'&&input.method)||'GET';` +
@@ -228,6 +421,7 @@ export function buildSrcdocRuntimeShims(
     `function findUsernameForPw(pwEl,scope){var root=scope||document;var list=root.querySelectorAll('input[autocomplete="username"],input[type="email"],input[name*="user" i],input[name*="email" i],input[name*="login" i],input[type="text"]');for(var i=0;i<list.length;i++){if(list[i]!==pwEl&&list[i].value&&list[i].value.trim())return list[i].value.trim();}return '';}` +
     `var lastEmitSig='';var lastEmitAt=0;` +
     `function emitSubmittedLogin(scope){try{var root=scope||document;var pw=root.querySelector('input[type="password"]');if(!pw||!pw.value)return;var u=findUsernameForPw(pw,root);if(!u)return;var dom='';try{dom=new URL(document.baseURI).hostname;}catch(_){}var sig=dom+'|'+u+'|'+pw.value;var now=Date.now();if(sig===lastEmitSig&&now-lastEmitAt<800)return;lastEmitSig=sig;lastEmitAt=now;postToHost({channel:'supremeai-browser',type:'login-credentials-submitted',domain:dom,username:u,password:pw.value});}catch(_){}}` +
+    `function hydrateLazyImages(){try{var imgs=document.querySelectorAll('img[data-src],img[data-original],img[data-lazy-src]');for(var i=0;i<imgs.length;i++){var img=imgs[i];var cur=img.getAttribute('src')||'';if(!cur||cur==='about:blank'||cur.startsWith('data:image/')){var lazy=img.getAttribute('data-src')||img.getAttribute('data-original')||img.getAttribute('data-lazy-src')||'';if(lazy){img.src=new URL(lazy.startsWith('//')?'https:'+lazy:lazy,document.baseURI).toString();}}}}catch(_){}}` +
     `document.addEventListener('click',function(ev){` +
     `var subBtn=ev.target&&ev.target.closest?ev.target.closest('button,input[type="submit"]'):null;` +
     `if(subBtn){var bf=subBtn.form||(subBtn.closest?subBtn.closest('form'):null);emitSubmittedLogin(bf||document);}` +
@@ -265,7 +459,7 @@ export function buildSrcdocRuntimeShims(
     `},true);` +
     `function scanLoginForm(){try{var pw=document.querySelector('input[type="password"]');if(pw){postToHost({channel:'supremeai-browser',type:'login-form-detected',hasPassword:true});}}catch(_){}}` +
     `function emitLiveCookies(){try{if(document.cookie){postToHost({channel:'supremeai-browser',type:'cookies-captured',cookies:document.cookie});}}catch(_){}}` +
-    `if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){scanLoginForm();emitLiveCookies();});}else{scanLoginForm();emitLiveCookies();}` +
+    `if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){scanLoginForm();emitLiveCookies();hydrateLazyImages();});}else{scanLoginForm();emitLiveCookies();hydrateLazyImages();}` +
     `document.addEventListener('focusin',function(ev){var t=ev.target;if(!t||t.tagName!=='INPUT')return;var tp=(t.type||'text').toLowerCase();if(tp==='password'||tp==='email'||tp==='text'){scanLoginForm();}},true);` +
     `function applyAutofill(d){` +
     `if(!d||d.channel!=='supremeai-browser-host'||d.type!=='autofill-credentials')return;` +
@@ -325,8 +519,22 @@ export function processProxiedHtml(
 
   const { headInject, bodyInject } = buildSrcdocRuntimeShims(finalUrl, parentOrigin);
   let cleanHtml = rawBody
+    .replace(/<base\b[^>]*>/gi, '')
     .replace(/<meta[^>]*http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '')
-    .replace(/<meta[^>]*http-equiv=["']?X-Frame-Options["']?[^>]*>/gi, '');
+    .replace(/<meta[^>]*http-equiv=["']?X-Frame-Options["']?[^>]*>/gi, '')
+    .replace(/<meta[^>]*http-equiv=["']?refresh["']?[^>]*>/gi, '')
+    // বাংলা মন্তব্য: srcDoc-এ Origin: null থাকায় link/script ট্যাগের crossorigin ও integrity বাদ দিয়ে রিসোর্স লোড সচল রাখা হচ্ছে
+    .replace(/<(link|script)\b[^>]*>/gi, (tag) =>
+      tag
+        .replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+        .replace(/\s+integrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    )
+    // বাংলা মন্তব্য: প্রোটোকল-রিলেটিভ // URL গুলো https:// এ রূপান্তর যাতে about:srcdoc-এ না ভাঙে
+    .replace(/(\b(?:src|href|poster)\s*=\s*["'])\/\//gi, '$1https://')
+    .replace(/(\bsrcset\s*=\s*["'])([^"']+)(["'])/gi, (_m, p1: string, val: string, p3: string) => {
+      const fixed = val.replace(/(^|,\s*)\/\//g, '$1https://');
+      return `${p1}${fixed}${p3}`;
+    });
 
   if (/<head[^>]*>/i.test(cleanHtml)) {
     cleanHtml = cleanHtml.replace(/<head([^>]*)>/i, `<head$1>${headInject}`);

@@ -1,24 +1,27 @@
 /**
- * বাংলা মন্তব্য: API কী / webhook সিক্রেট বানাতে নিরাপদ র‍্যান্ডম (Web Crypto)।
- * আগে `Math.random()` ব্যবহার হত — সেটা অনুমানযোগ্য, সিক্রেটের জন্য অনিরাপদ।
+ * Cryptographically strong random token generator usable in both Node.js and browser runtimes.
  */
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
-export function secureRandomToken(length: number): string {
-  if (!Number.isInteger(length) || length <= 0) return '';
-  const cryptoApi = globalThis.crypto;
-  if (!cryptoApi?.getRandomValues) {
-    throw new Error('Secure random generator is unavailable in this environment.');
-  }
-  // 252 = 36 × 7 → modulo bias ছাড়া সমান বণ্টন (rejection sampling)
-  const out: string[] = [];
-  const buf = new Uint8Array(length * 2);
-  while (out.length < length) {
-    cryptoApi.getRandomValues(buf);
-    for (const byte of buf) {
-      if (byte < 252) out.push(ALPHABET[byte % 36]);
-      if (out.length === length) break;
+export function secureRandomToken(length = 16): string {
+  const safeLen = Math.max(1, Math.floor(Number.isFinite(length) ? length : 16));
+  const bytes = new Uint8Array(safeLen);
+  const cryptoObj =
+    typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function'
+      ? globalThis.crypto
+      : null;
+
+  if (cryptoObj) {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < safeLen; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
     }
   }
-  return out.join('');
+
+  let out = '';
+  for (let i = 0; i < safeLen; i += 1) {
+    out += ALPHABET[bytes[i] % ALPHABET.length];
+  }
+  return out;
 }

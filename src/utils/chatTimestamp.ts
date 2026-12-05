@@ -1,60 +1,37 @@
 /**
- * Utilities for formatting chat message timestamps with millisecond precision
- * and computing exact send-to-output latency deltas.
+ * Formats a unix timestamp with millisecond precision for chat telemetry.
  */
-
-export function formatChatTimestampWithMs(
-  timestamp: number | string | Date,
-  locale?: string
-): string {
-  const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return '';
-
-  try {
-    const formatted = date.toLocaleTimeString(locale, {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      fractionalSecondDigits: 3,
-    });
-    if (formatted) return formatted;
-  } catch {
-    // Fallback below if runtime lacks fractionalSecondDigits support
+export function formatChatTimestampWithMs(timestamp?: number | null): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return '';
   }
+  const d = new Date(timestamp);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
 
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-  const seconds = String(date.getSeconds()).padStart(2, '0');
-  const ms = String(date.getMilliseconds()).padStart(3, '0');
-  return `${hours}:${minutes}:${seconds}.${ms}`;
+export interface ResponseDeltaInfo {
+  diffMs: number;
+  label: string;
 }
 
 export function formatResponseDeltaMs(
-  outputTimestamp: number,
-  sentTimestamp?: number
-): { label: string; diffMs: number } | null {
+  assistantTimestamp?: number | null,
+  previousUserTimestamp?: number | null
+): ResponseDeltaInfo | null {
   if (
-    typeof outputTimestamp !== 'number' ||
-    typeof sentTimestamp !== 'number' ||
-    !Number.isFinite(outputTimestamp) ||
-    !Number.isFinite(sentTimestamp)
+    typeof assistantTimestamp !== 'number' ||
+    typeof previousUserTimestamp !== 'number' ||
+    !Number.isFinite(assistantTimestamp) ||
+    !Number.isFinite(previousUserTimestamp)
   ) {
     return null;
   }
-
-  const diffMs = Math.round(outputTimestamp - sentTimestamp);
-  if (diffMs < 0) return null;
-
-  if (diffMs < 1000) {
-    return { label: `(+${diffMs}ms)`, diffMs };
-  }
-  if (diffMs < 60_000) {
-    return { label: `(+${(diffMs / 1000).toFixed(3)}s)`, diffMs };
-  }
-
-  const totalSeconds = Math.floor(diffMs / 1000);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = String(totalSeconds % 60).padStart(2, '0');
-  const remMs = String(diffMs % 1000).padStart(3, '0');
-  return { label: `(+${mins}m ${secs}.${remMs}s)`, diffMs };
+  const diffMs = Math.round(assistantTimestamp - previousUserTimestamp);
+  if (diffMs < 0 || diffMs > 3_600_000) return null;
+  const label = diffMs < 1000 ? `${diffMs}ms` : `${(diffMs / 1000).toFixed(2)}s`;
+  return { diffMs, label };
 }

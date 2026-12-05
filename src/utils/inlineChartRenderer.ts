@@ -1,113 +1,76 @@
-/**
- * বাংলা মন্তব্য: চ্যাটের ভেতরে `chart` / `supreme-chart` JSON কোড-ব্লক এবং `mermaid` ডায়াগ্রাম শনাক্ত করে
- * ইন্টারেক্টিভ বার/লাইন/পাই চার্ট ও গ্রাফ কার্ড রেন্ডারের জন্য বিশুদ্ধ (pure) ডেটা পার্সার।
- */
-
 export interface InlineChartPoint {
   label: string;
   value: number;
   color?: string;
 }
 
-export interface ParsedInlineChart {
+export interface InlineChartSpec {
   type: 'bar' | 'line' | 'pie';
   title: string;
   unit?: string;
   points: InlineChartPoint[];
 }
 
-const DEFAULT_PALETTE = [
-  '#06b6d4',
-  '#10b981',
-  '#8b5cf6',
-  '#f59e0b',
-  '#f43f5e',
-  '#3b82f6',
-  '#ec4899',
-  '#14b8a6',
-];
+const CHART_BLOCK_RE = /```(?:chart|chart-json|supreme-chart)\s*\n([\s\S]*?)```/gi;
+const MERMAID_BLOCK_RE = /```mermaid\s*\n([\s\S]*?)```/gi;
 
-export function parseInlineChartSpec(rawJson: string): ParsedInlineChart | null {
-  try {
-    const obj = JSON.parse(rawJson.trim()) as Record<string, unknown>;
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+export function extractInlineChartsFromMarkdown(markdown: string): InlineChartSpec[] {
+  const input = String(markdown || '');
+  if (!input) return [];
 
-    const rawType = String(obj.type || 'bar').toLowerCase();
-    const type: 'bar' | 'line' | 'pie' =
-      rawType === 'line'
-        ? 'line'
-        : rawType === 'pie' || rawType === 'donut' || rawType === 'doughnut'
-          ? 'pie'
-          : 'bar';
-    const title =
-      typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'Data Chart';
-    const unit = typeof obj.unit === 'string' ? obj.unit.trim() : undefined;
-
-    const points: InlineChartPoint[] = [];
-
-    if (Array.isArray(obj.data)) {
-      for (let i = 0; i < obj.data.length && points.length < 16; i++) {
-        const item = obj.data[i];
-        if (typeof item === 'number' && Number.isFinite(item)) {
-          const labelsArr = Array.isArray(obj.labels) ? obj.labels : [];
-          points.push({
-            label: String(labelsArr[i] ?? `#${i + 1}`).slice(0, 32),
-            value: item,
-            color: DEFAULT_PALETTE[points.length % DEFAULT_PALETTE.length],
-          });
-        } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const rec = item as Record<string, unknown>;
-          const val = Number(rec.value ?? rec.y ?? rec.count);
-          if (!Number.isFinite(val)) continue;
-          points.push({
-            label: String(rec.label ?? rec.name ?? rec.x ?? `#${i + 1}`).slice(0, 32),
-            value: val,
-            color:
-              typeof rec.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(rec.color)
-                ? rec.color
-                : DEFAULT_PALETTE[points.length % DEFAULT_PALETTE.length],
-          });
-        }
-      }
-    } else if (Array.isArray(obj.labels) && Array.isArray(obj.values)) {
-      for (let i = 0; i < obj.values.length && points.length < 16; i++) {
-        const val = Number(obj.values[i]);
-        if (!Number.isFinite(val)) continue;
-        points.push({
-          label: String(obj.labels[i] ?? `#${i + 1}`).slice(0, 32),
-          value: val,
-          color: DEFAULT_PALETTE[points.length % DEFAULT_PALETTE.length],
-        });
-      }
-    }
-
-    if (points.length === 0) return null;
-    return { type, title, ...(unit ? { unit } : {}), points };
-  } catch {
-    return null;
-  }
-}
-
-export function extractInlineChartsFromMarkdown(markdown: string): ParsedInlineChart[] {
-  if (!markdown) return [];
-  const charts: ParsedInlineChart[] = [];
-  const blockRegex = /```(?:supreme-chart|chart|json\s+chart)\s*\r?\n([\s\S]*?)```/gi;
+  const charts: InlineChartSpec[] = [];
   let match: RegExpExecArray | null;
-  while ((match = blockRegex.exec(markdown)) !== null && charts.length < 4) {
-    const parsed = parseInlineChartSpec(match[1]);
-    if (parsed) charts.push(parsed);
+  CHART_BLOCK_RE.lastIndex = 0;
+
+  while ((match = CHART_BLOCK_RE.exec(input)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim()) as {
+        type?: string;
+        title?: string;
+        unit?: string;
+        points?: Array<{ label?: unknown; value?: unknown; color?: unknown }>;
+        data?: Array<{ label?: unknown; name?: unknown; value?: unknown; color?: unknown }>;
+      };
+      const rawPoints = Array.isArray(parsed.points)
+        ? parsed.points
+        : Array.isArray(parsed.data)
+          ? parsed.data
+          : [];
+      const points: InlineChartPoint[] = rawPoints
+        .map((pt) => ({
+          label: String(pt.label ?? (pt as { name?: unknown }).name ?? '').trim(),
+          value: Number(pt.value),
+          ...(typeof pt.color === 'string' ? { color: pt.color } : {}),
+        }))
+        .filter((pt) => pt.label && Number.isFinite(pt.value));
+
+      if (points.length === 0) continue;
+      const rawType = String(parsed.type || 'bar').toLowerCase();
+      const type: InlineChartSpec['type'] =
+        rawType === 'line' || rawType === 'pie' ? rawType : 'bar';
+      charts.push({
+        type,
+        title: String(parsed.title || 'Data Chart').trim(),
+        unit: typeof parsed.unit === 'string' ? parsed.unit : undefined,
+        points,
+      });
+    } catch {
+      // Ignore invalid chart JSON blocks
+    }
   }
   return charts;
 }
 
 export function extractMermaidBlocksFromMarkdown(markdown: string): string[] {
-  if (!markdown) return [];
+  const input = String(markdown || '');
+  if (!input) return [];
+
   const blocks: string[] = [];
-  const regex = /```(?:mermaid|mmd)\s*\r?\n([\s\S]*?)```/gi;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(markdown)) !== null && blocks.length < 4) {
-    const trimmed = match[1].trim();
-    if (trimmed) blocks.push(trimmed);
+  MERMAID_BLOCK_RE.lastIndex = 0;
+  while ((match = MERMAID_BLOCK_RE.exec(input)) !== null) {
+    const src = match[1].trim();
+    if (src) blocks.push(src);
   }
   return blocks;
 }

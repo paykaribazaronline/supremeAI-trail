@@ -1,45 +1,32 @@
-/**
- * Signup & password-rotation strength policy (#424 / supremeai#1034).
- *
- * Enforces:
- *  - Minimum length: 12 characters
- *  - Required character classes (`lower_upper_digit_symbol`):
- *    at least one lowercase ASCII letter, uppercase ASCII letter, digit, and symbol.
- *
- * Login flows must NOT invoke this validator so legacy accounts can still sign in.
- *
- * Server-side: `signupSchema` (src/server/validation.ts, #668) এখন এই একই
- * function ব্যবহার করে — client ও API একই নিয়মে আটকে, single source of truth।
- */
-
-export const MIN_SIGNUP_PASSWORD_LENGTH = 12;
-
-export interface PasswordValidationResult {
+export interface PasswordPolicyResult {
   valid: boolean;
-  missing: Array<'length' | 'lowercase' | 'uppercase' | 'digit' | 'symbol'>;
+  reason?: string;
+  errors: string[];
 }
 
-export function validateSignupPassword(password: string): PasswordValidationResult {
-  const missing: PasswordValidationResult['missing'] = [];
+const MIN_LENGTH = 8;
+const MAX_LENGTH = 128;
 
-  if (password.length < MIN_SIGNUP_PASSWORD_LENGTH) {
-    missing.push('length');
+export function validateSignupPassword(password: string): PasswordPolicyResult {
+  const value = String(password || '');
+  const errors: string[] = [];
+
+  if (value.length < MIN_LENGTH) {
+    errors.push(`Password must be at least ${MIN_LENGTH} characters long.`);
   }
-  if (!/[a-z]/.test(password)) {
-    missing.push('lowercase');
+  if (value.length > MAX_LENGTH) {
+    errors.push(`Password must be at most ${MAX_LENGTH} characters long.`);
   }
-  if (!/[A-Z]/.test(password)) {
-    missing.push('uppercase');
+  if (!/[a-zA-Z]/.test(value)) {
+    errors.push('Password must include at least one letter.');
   }
-  if (!/[0-9]/.test(password)) {
-    missing.push('digit');
-  }
-  if (!/[^A-Za-z0-9\s]/.test(password)) {
-    missing.push('symbol');
+  if (!/\d/.test(value)) {
+    errors.push('Password must include at least one number.');
   }
 
   return {
-    valid: missing.length === 0,
-    missing,
+    valid: errors.length === 0,
+    reason: errors[0],
+    errors,
   };
 }

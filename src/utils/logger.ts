@@ -1,39 +1,25 @@
-const isDevRuntime = (): boolean => {
-  try {
-    const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
-    if (typeof metaEnv?.DEV === 'boolean') {
-      return metaEnv.DEV;
-    }
-  } catch {
-    // Ignore when evaluated outside Vite ESM
-  }
-  if (typeof process !== 'undefined' && process.env?.NODE_ENV) {
-    return process.env.NODE_ENV !== 'production';
-  }
-  return false;
-};
-
-const runtimeConsole = globalThis.console;
-
-export const log: (...args: unknown[]) => void = isDevRuntime()
-  ? (...args: unknown[]) => runtimeConsole.info(...args)
-  : () => {};
-
-export const debug: (...args: unknown[]) => void = isDevRuntime()
-  ? (...args: unknown[]) => runtimeConsole.debug(...args)
-  : () => {};
-
-export const warn = (...args: unknown[]): void => {
-  runtimeConsole.warn(...args);
-};
-
-export const error = (...args: unknown[]): void => {
-  runtimeConsole.error(...args);
-};
+/**
+ * Lightweight structured logger safe across browser, Vite dev, and Node runtimes.
+ */
+const isDev =
+  typeof import.meta !== 'undefined' &&
+  typeof (import.meta as { env?: { DEV?: boolean } }).env?.DEV === 'boolean'
+    ? Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV)
+    : typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production';
 
 export const logger = {
-  log,
-  debug,
-  warn,
-  error,
-} as const;
+  debug(message: string, ...args: unknown[]): void {
+    if (isDev) {
+      console.debug(`[SupremeAI] ${message}`, ...args);
+    }
+  },
+  info(message: string, ...args: unknown[]): void {
+    console.info(`[SupremeAI] ${message}`, ...args);
+  },
+  warn(message: string, ...args: unknown[]): void {
+    console.warn(`[SupremeAI] ${message}`, ...args);
+  },
+  error(message: string, ...args: unknown[]): void {
+    console.error(`[SupremeAI] ${message}`, ...args);
+  },
+};

@@ -1567,7 +1567,8 @@ export const WorkspaceBrowserTab: React.FC = () => {
                         ref={iframeRef}
                         title="SupremeAI Browser"
                         srcDoc={browserHtml}
-                        sandbox="allow-scripts allow-forms"
+                        sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-presentation"
+                        referrerPolicy="no-referrer"
                         className="w-full h-full border-0 bg-white"
                       />
                     </MobileDeviceFrame>
@@ -1577,7 +1578,8 @@ export const WorkspaceBrowserTab: React.FC = () => {
                     ref={iframeRef}
                     title="SupremeAI Browser"
                     srcDoc={browserHtml}
-                    sandbox="allow-scripts allow-forms"
+                    sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-presentation"
+                    referrerPolicy="no-referrer"
                     className="flex-1 w-full h-full border-0 bg-white"
                   />
                 )}

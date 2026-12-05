@@ -7,10 +7,13 @@
  */
 
 import {
+  arrayBufferToBase64,
   buildJsonViewerHtml,
   buildTextViewerHtml,
   extractCapturedCookieHeader,
+  inlineProxiedStylesheets,
   processProxiedHtml,
+  resolveProxyParentOrigin,
 } from '../../../src/shared/browserProxyHtml';
 import {
   applyCorsHeaders,
@@ -369,7 +372,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const finalDisplayUrl = isLocalRelative ? displayUrl : finalUrl;
     const contentType = response.headers.get('content-type') || 'text/html';
     const capturedCookieHeader = extractCapturedCookieHeader(response.headers);
-    const rawBody = await response.text();
 
     if (isRpc) {
       const rpcHeaders: Record<string, string> = {};
@@ -384,6 +386,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           rpcHeaders[k] = v;
         }
       });
+      const isImageResponse = contentType.toLowerCase().startsWith('image/');
+      let rpcBody = '';
+      let dataUrl: string | undefined;
+      if (isImageResponse) {
+        const buf = await response.arrayBuffer();
+        if (buf.byteLength > 0 && buf.byteLength <= 1_500_000) {
+          const mime = contentType.split(';')[0].trim() || 'image/png';
+          dataUrl = `data:${mime};base64,${arrayBufferToBase64(buf)}`;
+        }
+      } else {
+        rpcBody = (await response.text()).slice(0, 1_500_000);
+      }
       return new Response(
         JSON.stringify({
           ok: response.ok,
@@ -392,12 +406,15 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           finalUrl: finalDisplayUrl,
           latencyMs,
           headers: rpcHeaders,
-          body: rawBody.slice(0, 1_500_000),
+          body: rpcBody,
+          ...(dataUrl ? { dataUrl } : {}),
           ...(capturedCookieHeader ? { capturedCookieHeader } : {}),
         }),
         { status: 200, headers: jsonHeaders }
       );
     }
+
+    const rawBody = await response.text();
 
     const headerSummary: Record<string, string> = {};
     ['content-type', 'cache-control', 'server', 'x-powered-by', 'date'].forEach((h) => {
@@ -458,13 +475,36 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
 
     // বাংলা মন্তব্য: Edge প্রক্সি থেকে ইনজেক্ট করা শিমগুলোর postMessage targetOrigin প্যারেন্ট অরিজিনে সীমাবদ্ধ করা হচ্ছে
-    const parentOrigin = requestOrigin || incomingUrl.origin;
+    const parentOrigin = resolveProxyParentOrigin({
+      originHeader: requestOrigin,
+      explicitParentOrigin: request.headers.get('X-Proxy-Parent-Origin'),
+      refererHeader: request.headers.get('Referer'),
+      fallbackOrigin: incomingUrl.origin,
+    });
+
+    // বাংলা মন্তব্য: CORP/CORS-ব্লকড বাহ্যিক স্টাইলশিট SSRF-যাচাই করে Edge থেকেই ইনলাইন করা হচ্ছে
+    const htmlWithStyles = await inlineProxiedStylesheets(rawBody, finalUrl, async (sheetUrl) => {
+      if (isRestrictedEdgeHost(sheetUrl.hostname)) return null;
+      return safeEdgeFetch(
+        sheetUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': upstreamHeaders['User-Agent'],
+            Accept: 'text/css,*/*;q=0.1',
+            Referer: finalUrl,
+          },
+        },
+        3500
+      );
+    });
+
     const {
       title,
       html: cleanHtml,
       extractedLinks,
       textPreview,
-    } = processProxiedHtml(rawBody, finalUrl, new URL(finalUrl).hostname, parentOrigin);
+    } = processProxiedHtml(htmlWithStyles, finalUrl, new URL(finalUrl).hostname, parentOrigin);
 
     return new Response(
       JSON.stringify({

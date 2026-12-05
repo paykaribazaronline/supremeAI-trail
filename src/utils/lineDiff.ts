@@ -1,202 +1,114 @@
-export type DiffLineKind = 'context' | 'add' | 'remove';
-
-export interface DiffLine {
-  kind: DiffLineKind;
+export interface LineDiffEntry {
+  kind: 'equal' | 'add' | 'remove';
+  type: 'equal' | 'add' | 'remove';
   content: string;
-  oldLine: number | null;
-  newLine: number | null;
+  line: string;
+  oldLine?: number;
+  newLine?: number;
+  oldLineNumber?: number;
+  newLineNumber?: number;
 }
 
 export interface DiffSummary {
+  added: number;
+  removed: number;
   additions: number;
   deletions: number;
   unchanged: number;
   hasChanges: boolean;
 }
 
-const MAX_DP_CELLS = 240_000;
+function makeEntry(
+  kind: 'equal' | 'add' | 'remove',
+  content: string,
+  oldLine?: number,
+  newLine?: number
+): LineDiffEntry {
+  return {
+    kind,
+    type: kind,
+    content,
+    line: content,
+    oldLine,
+    newLine,
+    oldLineNumber: oldLine,
+    newLineNumber: newLine,
+  };
+}
 
-export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
-  if (oldText === newText) {
-    if (!newText) return [];
-    return newText.split('\n').map((content, idx) => ({
-      kind: 'context',
-      content,
-      oldLine: idx + 1,
-      newLine: idx + 1,
-    }));
+/**
+ * Computes an LCS-based line diff with a safe fallback for very large files.
+ */
+export function computeLineDiff(before: string, after: string): LineDiffEntry[] {
+  const a = String(before || '').split('\n');
+  const b = String(after || '').split('\n');
+
+  if (a.length * b.length > 250_000) {
+    const out: LineDiffEntry[] = [];
+    const maxLen = Math.max(a.length, b.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (i < a.length && i < b.length && a[i] === b[i]) {
+        out.push(makeEntry('equal', a[i], i + 1, i + 1));
+      } else {
+        if (i < a.length) out.push(makeEntry('remove', a[i], i + 1, undefined));
+        if (i < b.length) out.push(makeEntry('add', b[i], undefined, i + 1));
+      }
+    }
+    return out;
   }
 
-  const oldLines = oldText === '' ? [] : oldText.split('\n');
-  const newLines = newText === '' ? [] : newText.split('\n');
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
 
-  if (oldLines.length === 0) {
-    return newLines.map((content, idx) => ({
-      kind: 'add',
-      content,
-      oldLine: null,
-      newLine: idx + 1,
-    }));
-  }
-
-  if (newLines.length === 0) {
-    return oldLines.map((content, idx) => ({
-      kind: 'remove',
-      content,
-      oldLine: idx + 1,
-      newLine: null,
-    }));
-  }
-
-  // Trim identical prefix & suffix before building LCS matrix to stay fast on large files
-  let prefixCount = 0;
-  while (
-    prefixCount < oldLines.length &&
-    prefixCount < newLines.length &&
-    oldLines[prefixCount] === newLines[prefixCount]
-  ) {
-    prefixCount++;
-  }
-
-  let oldEnd = oldLines.length - 1;
-  let newEnd = newLines.length - 1;
-  while (oldEnd >= prefixCount && newEnd >= prefixCount && oldLines[oldEnd] === newLines[newEnd]) {
-    oldEnd--;
-    newEnd--;
-  }
-
-  const result: DiffLine[] = [];
-  for (let i = 0; i < prefixCount; i++) {
-    result.push({
-      kind: 'context',
-      content: oldLines[i],
-      oldLine: i + 1,
-      newLine: i + 1,
-    });
-  }
-
-  const midOld = oldLines.slice(prefixCount, oldEnd + 1);
-  const midNew = newLines.slice(prefixCount, newEnd + 1);
-  const m = midOld.length;
-  const n = midNew.length;
-
-  if (m > 0 || n > 0) {
-    if (m * n <= MAX_DP_CELLS) {
-      const cols = n + 1;
-      const dp = new Int32Array((m + 1) * cols);
-
-      for (let i = m - 1; i >= 0; i--) {
-        const rowOffset = i * cols;
-        const nextRowOffset = (i + 1) * cols;
-        for (let j = n - 1; j >= 0; j--) {
-          if (midOld[i] === midNew[j]) {
-            dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1;
-          } else {
-            const down = dp[nextRowOffset + j];
-            const right = dp[rowOffset + j + 1];
-            dp[rowOffset + j] = down >= right ? down : right;
-          }
-        }
-      }
-
-      let i = 0;
-      let j = 0;
-      while (i < m && j < n) {
-        if (midOld[i] === midNew[j]) {
-          result.push({
-            kind: 'context',
-            content: midOld[i],
-            oldLine: prefixCount + i + 1,
-            newLine: prefixCount + j + 1,
-          });
-          i++;
-          j++;
-        } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-          result.push({
-            kind: 'remove',
-            content: midOld[i],
-            oldLine: prefixCount + i + 1,
-            newLine: null,
-          });
-          i++;
-        } else {
-          result.push({
-            kind: 'add',
-            content: midNew[j],
-            oldLine: null,
-            newLine: prefixCount + j + 1,
-          });
-          j++;
-        }
-      }
-
-      while (i < m) {
-        result.push({
-          kind: 'remove',
-          content: midOld[i],
-          oldLine: prefixCount + i + 1,
-          newLine: null,
-        });
-        i++;
-      }
-
-      while (j < n) {
-        result.push({
-          kind: 'add',
-          content: midNew[j],
-          oldLine: null,
-          newLine: prefixCount + j + 1,
-        });
-        j++;
-      }
-    } else {
-      // Fallback for huge diffs: contiguous removed block + added block
-      for (let i = 0; i < m; i++) {
-        result.push({
-          kind: 'remove',
-          content: midOld[i],
-          oldLine: prefixCount + i + 1,
-          newLine: null,
-        });
-      }
-      for (let j = 0; j < n; j++) {
-        result.push({
-          kind: 'add',
-          content: midNew[j],
-          oldLine: null,
-          newLine: prefixCount + j + 1,
-        });
-      }
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
     }
   }
 
-  for (let i = oldEnd + 1, j = newEnd + 1; i < oldLines.length; i++, j++) {
-    result.push({
-      kind: 'context',
-      content: oldLines[i],
-      oldLine: i + 1,
-      newLine: j + 1,
-    });
+  const result: LineDiffEntry[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      result.push(makeEntry('equal', a[i], i + 1, j + 1));
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      result.push(makeEntry('remove', a[i], i + 1, undefined));
+      i += 1;
+    } else {
+      result.push(makeEntry('add', b[j], undefined, j + 1));
+      j += 1;
+    }
   }
-
+  while (i < m) {
+    result.push(makeEntry('remove', a[i], i + 1, undefined));
+    i += 1;
+  }
+  while (j < n) {
+    result.push(makeEntry('add', b[j], undefined, j + 1));
+    j += 1;
+  }
   return result;
 }
 
-export function summarizeDiff(lines: DiffLine[]): DiffSummary {
-  let additions = 0;
-  let deletions = 0;
+export function summarizeDiff(entries: LineDiffEntry[]): DiffSummary {
+  let added = 0;
+  let removed = 0;
   let unchanged = 0;
-
-  for (const line of lines) {
-    if (line.kind === 'add') additions++;
-    else if (line.kind === 'remove') deletions++;
-    else unchanged++;
+  for (const e of entries) {
+    if (e.type === 'add') added += 1;
+    else if (e.type === 'remove') removed += 1;
+    else unchanged += 1;
   }
-
   return {
-    additions,
-    deletions,
+    added,
+    removed,
+    additions: added,
+    deletions: removed,
     unchanged,
-    hasChanges: additions > 0 || deletions > 0,
+    hasChanges: added > 0 || removed > 0,
   };
 }

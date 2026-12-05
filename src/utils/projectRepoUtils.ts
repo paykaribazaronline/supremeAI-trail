@@ -1,179 +1,97 @@
 import type { ProjectBuildStatus, UserProject } from '../types';
 
-export interface ParsedGitHubRepo {
+export interface GitHubRepoSlug {
   owner: string;
   repo: string;
-  slug: string;
+  fullName: string;
   normalizedUrl: string;
 }
 
-export interface WorkflowRunSnapshot {
-  status?: string | null;
-  conclusion?: string | null;
-  html_url?: string | null;
+const GITHUB_SLUG_RE =
+  /^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i;
+
+export function parseGitHubRepoSlug(repoUrl?: string | null): GitHubRepoSlug | null {
+  const raw = String(repoUrl || '').trim();
+  if (!raw) return null;
+  const match = raw.match(GITHUB_SLUG_RE);
+  if (!match) return null;
+  const owner = match[1];
+  const repo = match[2].replace(/\.git$/i, '');
+  if (!owner || !repo || owner.includes('..') || repo.includes('..')) return null;
+  return {
+    owner,
+    repo,
+    fullName: `${owner}/${repo}`,
+    normalizedUrl: `https://github.com/${owner}/${repo}`,
+  };
 }
 
-const SAFE_GITHUB_SLUG_SEGMENT = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})$/;
-
-function isSafeGitHubSegment(seg: string): boolean {
-  return Boolean(seg) && SAFE_GITHUB_SLUG_SEGMENT.test(seg) && !seg.includes('..');
-}
-
-/**
- * Extracts GitHub owner/repo slug from HTTPS or SSH GitHub URLs.
- */
-export function parseGitHubRepoSlug(repoUrl: string): ParsedGitHubRepo | null {
-  const trimmed = String(repoUrl || '').trim();
-  if (!trimmed) return null;
-
-  // Handle SSH URLs like git@github.com:owner/repo.git
-  const sshMatch = trimmed.match(
-    /^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i
-  );
-  if (sshMatch) {
-    const owner = sshMatch[1];
-    const repo = sshMatch[2];
-    if (!isSafeGitHubSegment(owner) || !isSafeGitHubSegment(repo)) return null;
-    return {
-      owner,
-      repo,
-      slug: `${owner}/${repo}`,
-      normalizedUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
-    };
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase();
-    if (host !== 'github.com' && host !== 'www.github.com') {
-      return null;
-    }
-    const segments = parsed.pathname
-      .split('/')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (segments.length < 2) return null;
-    const owner = segments[0];
-    const repo = segments[1].replace(/\.git$/i, '');
-    if (!isSafeGitHubSegment(owner) || !isSafeGitHubSegment(repo)) return null;
-    return {
-      owner,
-      repo,
-      slug: `${owner}/${repo}`,
-      normalizedUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Sanitizes external repository URLs so only http/https links are rendered.
- */
-export function sanitizeExternalRepoUrl(rawUrl: string): string | null {
-  const parsedGh = parseGitHubRepoSlug(rawUrl);
-  if (parsedGh) return parsedGh.normalizedUrl;
-
+export function sanitizeExternalRepoUrl(rawUrl?: string | null): string | null {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.toString();
-    }
-    return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.toString();
   } catch {
     return null;
   }
 }
 
-/**
- * Returns the GitHub URL for opening the repository (optionally on a branch).
- */
-export function buildGitHubOpenUrl(repoUrl: string, branch?: string): string {
-  const parsedGh = parseGitHubRepoSlug(repoUrl);
-  if (parsedGh) {
-    const cleanBranch = String(branch || '').trim();
-    if (cleanBranch && cleanBranch !== 'main' && cleanBranch !== 'master') {
-      return `${parsedGh.normalizedUrl}/tree/${encodeURIComponent(cleanBranch)}`;
-    }
-    return parsedGh.normalizedUrl;
+export function buildGitHubOpenUrl(repoUrl?: string | null, branch?: string | null): string | undefined {
+  const parsed = parseGitHubRepoSlug(repoUrl);
+  if (!parsed) return sanitizeExternalRepoUrl(repoUrl) ?? undefined;
+  const safeBranch = String(branch || '').trim();
+  if (safeBranch && safeBranch !== 'main' && safeBranch !== 'master') {
+    return `https://github.com/${parsed.owner}/${parsed.repo}/tree/${encodeURIComponent(safeBranch)}`;
   }
-  return sanitizeExternalRepoUrl(repoUrl) || 'https://github.com';
+  return `https://github.com/${parsed.owner}/${parsed.repo}`;
 }
 
-/**
- * Returns the direct GitHub web fork URL for a connected repository.
- */
-export function buildGitHubForkUrl(repoUrl: string): string | null {
-  const parsedGh = parseGitHubRepoSlug(repoUrl);
-  return parsedGh ? `${parsedGh.normalizedUrl}/fork` : null;
+export function buildGitHubForkUrl(repoUrl?: string | null): string | null {
+  const parsed = parseGitHubRepoSlug(repoUrl);
+  if (!parsed) return null;
+  return `https://github.com/${parsed.owner}/${parsed.repo}/fork`;
 }
 
-/**
- * Maps a GitHub Actions workflow run status & conclusion to an at-a-glance build status.
- */
-export function mapWorkflowRunToBuildStatus(run?: WorkflowRunSnapshot | null): ProjectBuildStatus {
+export function mapWorkflowRunToBuildStatus(run?: {
+  status?: string | null;
+  conclusion?: string | null;
+} | null): ProjectBuildStatus {
   if (!run) return 'unknown';
   const status = String(run.status || '').toLowerCase();
   const conclusion = String(run.conclusion || '').toLowerCase();
-
-  if (
-    status === 'in_progress' ||
-    status === 'queued' ||
-    status === 'waiting' ||
-    status === 'pending' ||
-    status === 'requested'
-  ) {
+  if (status === 'in_progress' || status === 'queued' || status === 'waiting' || status === 'pending') {
     return 'building';
   }
-
-  if (status === 'completed') {
-    if (conclusion === 'success') return 'passing';
-    if (
-      conclusion === 'failure' ||
-      conclusion === 'timed_out' ||
-      conclusion === 'startup_failure' ||
-      conclusion === 'action_required'
-    ) {
-      return 'failing';
-    }
-    return 'unknown';
+  if (conclusion === 'success') return 'passing';
+  if (
+    conclusion === 'failure' ||
+    conclusion === 'timed_out' ||
+    conclusion === 'cancelled' ||
+    conclusion === 'action_required'
+  ) {
+    return 'failing';
   }
-
   return 'unknown';
 }
 
-/**
- * Builds a clean forked UserProject payload for studio-local or GitHub forks.
- */
 export function createForkedProjectPayload(
-  source: UserProject,
-  forkOwnerHandle?: string
-): Omit<UserProject, 'id' | 'lastSynced' | 'stars' | 'aiReviewStatus'> & {
-  forkedFrom: string;
-  buildStatus: ProjectBuildStatus;
-} {
-  const parsed = parseGitHubRepoSlug(source.repoUrl);
-  const cleanHandle = String(forkOwnerHandle || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9-]/g, '');
-
-  const forkName = source.name.endsWith('-fork') ? `${source.name}-2` : `${source.name}-fork`;
-  const forkRepoUrl = parsed
-    ? cleanHandle && cleanHandle.toLowerCase() !== parsed.owner.toLowerCase()
-      ? `https://github.com/${cleanHandle}/${parsed.repo}`
-      : `https://github.com/${parsed.owner}/${parsed.repo}-fork`
-    : source.repoUrl;
-
+  source: Pick<UserProject, 'name' | 'description' | 'repoUrl' | 'branch' | 'language'>,
+  targetOwner?: string
+): Omit<UserProject, 'id' | 'lastSynced' | 'stars' | 'aiReviewStatus'> {
+  const slug = parseGitHubRepoSlug(source.repoUrl);
+  const forkName = `${source.name}-fork`;
+  const repoUrl =
+    slug && targetOwner
+      ? `https://github.com/${targetOwner}/${slug.repo}`
+      : source.repoUrl;
   return {
     name: forkName,
-    repoUrl: forkRepoUrl,
+    description: source.description || `Forked from ${source.name}`,
+    repoUrl,
     branch: source.branch || 'main',
-    description: source.description,
-    language: source.language,
-    buildStatus: source.buildStatus || 'passing',
-    ...(forkRepoUrl === source.repoUrl && source.buildUrl ? { buildUrl: source.buildUrl } : {}),
-    forkedFrom: parsed ? parsed.slug : source.name,
+    language: source.language || 'TypeScript',
+    forkedFrom: slug ? slug.fullName : source.repoUrl,
   };
 }

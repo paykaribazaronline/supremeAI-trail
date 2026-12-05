@@ -4,10 +4,13 @@ import {
   resolveAndCheckProxyTarget,
 } from '../../../shared/serverSecurity';
 import {
+  arrayBufferToBase64,
   buildJsonViewerHtml,
   buildTextViewerHtml,
   extractCapturedCookieHeader,
+  inlineProxiedStylesheets,
   processProxiedHtml,
+  resolveProxyParentOrigin,
 } from '../../../shared/browserProxyHtml';
 
 /**
@@ -279,7 +282,6 @@ export function registerWorkspaceBrowserProxyRoutes(
       const capturedCookieHeader = extractCapturedCookieHeader(
         response.headers as unknown as Headers
       );
-      const rawBody = await response.text();
 
       if (isRpc) {
         const rpcHeaders: Record<string, string> = {};
@@ -294,6 +296,18 @@ export function registerWorkspaceBrowserProxyRoutes(
             rpcHeaders[k] = v;
           }
         });
+        const isImageResponse = contentType.toLowerCase().startsWith('image/');
+        let rpcBody = '';
+        let dataUrl: string | undefined;
+        if (isImageResponse) {
+          const buf = await response.arrayBuffer();
+          if (buf.byteLength > 0 && buf.byteLength <= 1_500_000) {
+            const mime = contentType.split(';')[0].trim() || 'image/png';
+            dataUrl = `data:${mime};base64,${arrayBufferToBase64(buf)}`;
+          }
+        } else {
+          rpcBody = (await response.text()).slice(0, 1_500_000);
+        }
         res.json({
           ok: response.ok,
           status: response.status,
@@ -301,11 +315,14 @@ export function registerWorkspaceBrowserProxyRoutes(
           finalUrl: finalDisplayUrl,
           latencyMs,
           headers: rpcHeaders,
-          body: rawBody.slice(0, 1_500_000),
+          body: rpcBody,
+          ...(dataUrl ? { dataUrl } : {}),
           ...(capturedCookieHeader ? { capturedCookieHeader } : {}),
         });
         return;
       }
+
+      const rawBody = await response.text();
 
       const headerSummary: Record<string, string> = {};
       ['content-type', 'cache-control', 'server', 'x-powered-by', 'date'].forEach((h) => {
@@ -361,22 +378,48 @@ export function registerWorkspaceBrowserProxyRoutes(
         return;
       }
 
-      // বাংলা মন্তব্য: রিকোয়েস্টের Origin বা হোস্ট হেডার থেকে প্যারেন্ট অরিজিন নির্ধারণ করে postMessage targetOrigin লক করা হচ্ছে
-      const reqOriginHeader = String(req.headers.origin || '').trim();
+      // বাংলা মন্তব্য: রিকোয়েস্টের Origin/Parent-Origin/Referer/Host হেডার থেকে প্যারেন্ট অরিজিন নির্ধারণ করে postMessage targetOrigin লক করা হচ্ছে
       const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
       const protoHeader =
         String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
           .split(',')[0]
           .trim() || 'http';
-      const inferredParentOrigin =
-        reqOriginHeader || (hostHeader ? `${protoHeader}://${hostHeader}` : '');
+      const inferredParentOrigin = resolveProxyParentOrigin({
+        originHeader: String(req.headers.origin || ''),
+        explicitParentOrigin: String(req.headers['x-proxy-parent-origin'] || ''),
+        refererHeader: String(req.headers.referer || ''),
+        fallbackOrigin: hostHeader ? `${protoHeader}://${hostHeader}` : '',
+      });
+
+      // বাংলা মন্তব্য: CORP/CORS-ব্লকড বাহ্যিক স্টাইলশিট SSRF-যাচাই করে সার্ভার থেকেই ইনলাইন করা হচ্ছে
+      const htmlWithStyles = await inlineProxiedStylesheets(
+        rawBody,
+        finalUrl,
+        async (sheetUrl, signal) => {
+          const check = await resolveAndCheckProxyTarget(sheetUrl, false);
+          if (check.restricted) return null;
+          return ctx.safeFetchWithRedirectCheck(
+            sheetUrl,
+            {
+              method: 'GET',
+              signal,
+              headers: {
+                'User-Agent': upstreamHeaders['User-Agent'],
+                Accept: 'text/css,*/*;q=0.1',
+                Referer: finalUrl,
+              },
+            },
+            false
+          );
+        }
+      );
 
       const {
         title,
         html: cleanHtml,
         extractedLinks,
         textPreview,
-      } = processProxiedHtml(rawBody, finalUrl, finalHostname, inferredParentOrigin);
+      } = processProxiedHtml(htmlWithStyles, finalUrl, finalHostname, inferredParentOrigin);
 
       res.json({
         url: finalDisplayUrl,

@@ -97,7 +97,7 @@ describe('functions/api/auth W6 hard-cut Edge validation & TOTP replay gates', (
       'https://supremeai-studio.pages.dev'
     );
     expect(result.html).toContain('var _hostOrigin="https://supremeai-studio.pages.dev"');
-    expect(result.html).toContain('if(window.parent!==window.top||window.parent===window)return;');
+    expect(result.html).toContain('if(!window.parent||window.parent===window)return;');
   });
 
   it('validates /api/auth/totp/confirm auth (401) and 6-digit code format (400)', async () => {

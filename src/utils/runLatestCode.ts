@@ -2,40 +2,38 @@ import type { ChatMessage } from '../types';
 import { extractStreamingArtifact, extractVirtualProject } from './artifactStreamParser';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 
-export type RunLatestCodeResult = 'project' | 'preview' | 'sandbox' | 'none';
-
 /**
- * বাংলা মন্তব্য: চ্যাটে আর কোনো Run/Preview বাটন নেই। ইউজার "চালাও / run it" বললে
- * সবশেষ অ্যাসিস্ট্যান্ট উত্তর থেকে কোড বা প্রজেক্ট খুঁজে নিজে থেকেই ঠিক ট্যাবে চালানো হয়।
- * ভাষা (HTML/JS/TS/Python…) কোড-ব্লক থেকেই অনুমান করা হয় — ইউজারকে কিছু বাছতে হয় না।
+ * Finds the most recent runnable code artifact or virtual project in the chat
+ * thread and opens it in the Workspace Dock.
  */
-export function runLatestCodeFromMessages(
-  messages: ChatMessage[] | undefined
-): RunLatestCodeResult {
-  if (!messages || messages.length === 0) return 'none';
+export type RunLatestCodeResult = 'project' | 'artifact' | 'none';
+
+export function runLatestCodeFromMessages(messages?: ChatMessage[] | null): RunLatestCodeResult {
+  if (!Array.isArray(messages) || messages.length === 0) return 'none';
   const ws = useWorkspaceStore.getState();
 
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg.role !== 'assistant' || !msg.content || !msg.content.includes('```')) continue;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const content = messages[i]?.content || '';
+    if (!content) continue;
 
-    const project = extractVirtualProject(msg.content);
+    const project = extractVirtualProject(content);
     if (project && project.files.length > 0) {
       ws.syncVirtualProject(project, { autoOpenDock: true, isFinal: true });
-      if (project.runtime === 'python' || project.runtime === 'node') {
-        void useWorkspaceStore.getState().runCurrentServerProject();
-      }
+      ws.setActiveDockTab(project.runtime === 'web' ? 'preview' : 'sandbox');
+      ws.setDockOpen(true);
       return 'project';
     }
 
-    const artifact = extractStreamingArtifact(msg.content);
+    const artifact = extractStreamingArtifact(content);
     if (artifact && artifact.code.trim()) {
-      if (artifact.targetTab === 'sandbox') {
-        ws.loadCodeIntoWorkspace(artifact.code, artifact.lang, 'sandbox', true);
-        return 'sandbox';
-      }
-      ws.loadCodeIntoWorkspace(artifact.code, artifact.lang, 'preview');
-      return 'preview';
+      ws.syncStreamingArtifact(artifact.code, artifact.lang, {
+        targetTab: artifact.targetTab,
+        autoOpenDock: true,
+        isFinal: true,
+      });
+      ws.setActiveDockTab(artifact.targetTab || 'preview');
+      ws.setDockOpen(true);
+      return 'artifact';
     }
   }
   return 'none';

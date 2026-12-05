@@ -489,6 +489,7 @@ interface WorkspaceState {
     finalUrl: string;
     headers: Record<string, string>;
     body: string;
+    dataUrl?: string;
     error?: string;
   }>;
   browserBack: () => void;
@@ -1282,9 +1283,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const liveCookies = getDomainLiveCookies(formattedUrl);
       const mergedOutboundCookies = mergeCookieHeaders(vaultCookieHeader, liveCookies);
 
-      const proxyHeaders = getWorkspaceAuthHeaders(
-        mergedOutboundCookies ? { 'X-Vault-Cookie': mergedOutboundCookies } : undefined
-      );
+      const parentOriginHeader =
+        typeof window !== 'undefined' && window.location?.origin
+          ? { 'X-Proxy-Parent-Origin': window.location.origin }
+          : {};
+      const proxyHeaders = getWorkspaceAuthHeaders({
+        ...parentOriginHeader,
+        ...(mergedOutboundCookies ? { 'X-Vault-Cookie': mergedOutboundCookies } : {}),
+      });
       let data: Record<string, unknown> = {};
       const nativeOrHomeRes = isDesktopTauri()
         ? await localBrowserFetch(
@@ -1302,8 +1308,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         data = formatNativeBrowserRelayPayload(nativeOrHomeRes, formattedUrl);
       } else {
         const res = await fetch(
-          `/api/workspace/browser-proxy?url=${encodeURIComponent(formattedUrl)}`,
+          resolveApiUrl(`/api/workspace/browser-proxy?url=${encodeURIComponent(formattedUrl)}`),
           {
+            credentials: 'include',
             headers: Object.keys(proxyHeaders).length > 0 ? proxyHeaders : undefined,
           }
         );
@@ -1492,9 +1499,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (nativeFormRes && nativeFormRes.body) {
         data = formatNativeBrowserRelayPayload(nativeFormRes, formattedUrl);
       } else {
+        const parentOriginHeader =
+          typeof window !== 'undefined' && window.location?.origin
+            ? { 'X-Proxy-Parent-Origin': window.location.origin }
+            : {};
         const res = await fetch(resolveApiUrl('/api/workspace/browser-proxy'), {
           method: 'POST',
-          headers: getWorkspaceAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          headers: getWorkspaceAuthHeaders({
+            'Content-Type': 'application/json',
+            ...parentOriginHeader,
+          }),
           body: JSON.stringify({
             url: formattedUrl,
             method: method || 'POST',
@@ -1625,9 +1640,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       getDomainLiveCookies(formattedUrl)
     );
 
+    const parentOriginHeader =
+      typeof window !== 'undefined' && window.location?.origin
+        ? { 'X-Proxy-Parent-Origin': window.location.origin }
+        : {};
     const res = await fetch(resolveApiUrl('/api/workspace/browser-proxy'), {
       method: 'POST',
-      headers: getWorkspaceAuthHeaders({ 'Content-Type': 'application/json' }),
+      credentials: 'include',
+      headers: getWorkspaceAuthHeaders({
+        'Content-Type': 'application/json',
+        ...parentOriginHeader,
+      }),
       body: JSON.stringify({
         url: formattedUrl,
         method: (method || 'GET').toUpperCase(),
@@ -1645,6 +1668,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       finalUrl?: string;
       headers?: Record<string, string>;
       body?: string;
+      dataUrl?: string;
       capturedCookieHeader?: string;
       error?: string;
     };
@@ -1668,6 +1692,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       finalUrl: resolvedFinalUrl,
       headers: data.headers && typeof data.headers === 'object' ? data.headers : {},
       body: typeof data.body === 'string' ? data.body : '',
+      ...(typeof data.dataUrl === 'string' && data.dataUrl ? { dataUrl: data.dataUrl } : {}),
       ...(data.error ? { error: data.error } : {}),
     };
   },
