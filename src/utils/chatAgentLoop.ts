@@ -1,15 +1,15 @@
 import type { AgentExecutionStep } from '../types';
 import type { ExtractedVirtualProject } from './artifactStreamParser';
 import { resolveApiUrl } from '../config/env';
+import { nativeOrBrowserFetch } from '../bridge/platform';
 import { getWorkspaceAuthHeaders } from './workspaceAuth';
 
 export interface SandboxVerificationResult {
-  passed: boolean;
   verified: boolean;
   needsRepair: boolean;
   stdout: string;
   stderr: string;
-  exitCode: number;
+  exitCode: number | null;
   step: AgentExecutionStep;
 }
 
@@ -17,8 +17,8 @@ export function shouldVerifyProjectInAgentLoop(
   project: ExtractedVirtualProject | null | undefined,
   agentLoopEnabled: boolean
 ): boolean {
-  if (!agentLoopEnabled || !project || !project.files.length) return false;
-  return project.runtime === 'python' || project.runtime === 'node' || project.runtime === 'php';
+  if (!agentLoopEnabled || !project || project.files.length === 0) return false;
+  return project.runtime === 'python' || project.runtime === 'node';
 }
 
 export async function runSandboxVerificationStep(
@@ -26,61 +26,58 @@ export async function runSandboxVerificationStep(
 ): Promise<SandboxVerificationResult> {
   const startedAt = Date.now();
   try {
-    const res = await fetch(resolveApiUrl('/api/workspace/project-run'), {
+    const res = await nativeOrBrowserFetch(resolveApiUrl('/api/workspace/project-run'), {
       method: 'POST',
       headers: getWorkspaceAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         runtime: project.runtime,
         entryFile: project.entryFile,
-        files: project.files,
+        files: project.files.map((f) => ({ path: f.path, content: f.content })),
       }),
     });
-    const data = (await res.json().catch(() => null)) as {
+    const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
-      exitCode?: number;
       stdout?: string;
       stderr?: string;
+      exitCode?: number | null;
       error?: string;
-    } | null;
-
-    const stdout = String(data?.stdout || '');
-    const stderr = String(data?.stderr || data?.error || '');
-    const exitCode = typeof data?.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1;
-    const passed = res.ok && exitCode === 0 && !stderr.toLowerCase().includes('traceback');
+    };
+    const stdout = String(data.stdout || '');
+    const stderr = String(data.stderr || data.error || '');
+    const exitCode = typeof data.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1;
+    const verified = Boolean(res.ok && (data.ok ?? exitCode === 0));
 
     return {
-      passed,
-      verified: passed,
-      needsRepair: !passed && Boolean(stderr.trim() || exitCode !== 0),
+      verified,
+      needsRepair: !verified && Boolean(stderr.trim()),
       stdout,
       stderr,
       exitCode,
       step: {
-        id: `verify_${startedAt}`,
-        label: passed
+        id: `step_verify_${startedAt}`,
+        label: verified
           ? `Verified ${project.entryFile} (${project.runtime})`
-          : `Verification failed (${project.entryFile})`,
+          : `Verification found issues in ${project.entryFile}`,
         tool: 'sandbox_verify',
-        status: passed ? 'done' : 'error',
-        detail: (passed ? stdout : stderr).split('\n')[0]?.slice(0, 120) || undefined,
+        status: verified ? 'done' : 'error',
+        detail: verified ? stdout.slice(0, 120) : stderr.slice(0, 160),
         durationMs: Date.now() - startedAt,
       },
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : 'Sandbox runner unavailable';
     return {
-      passed: false,
       verified: false,
       needsRepair: false,
       stdout: '',
       stderr: msg,
-      exitCode: -1,
+      exitCode: null,
       step: {
-        id: `verify_${startedAt}`,
-        label: `Verification skipped (${project.entryFile})`,
+        id: `step_verify_${startedAt}`,
+        label: `Skipped sandbox verify (${project.entryFile})`,
         tool: 'sandbox_verify',
         status: 'done',
-        detail: msg.slice(0, 120),
+        detail: msg,
         durationMs: Date.now() - startedAt,
       },
     };
@@ -93,11 +90,16 @@ export function buildAutoRepairPrompt(
   stderr: string,
   stdout = ''
 ): string {
-  return (
-    `The generated project (${project.entryFile}, runtime: ${project.runtime}) failed sandbox verification.\n` +
-    `Original request: ${originalPrompt}\n\n` +
-    (stderr ? `STDERR:\n\`\`\`\n${stderr.slice(0, 3000)}\n\`\`\`\n\n` : '') +
-    (stdout ? `STDOUT:\n\`\`\`\n${stdout.slice(0, 1500)}\n\`\`\`\n\n` : '') +
-    `Please fix all errors and return the complete updated project files.`
-  );
+  return [
+    `The generated ${project.runtime} project (entry: ${project.entryFile}) failed verification.`,
+    `Original request: ${originalPrompt}`,
+    '',
+    'Stderr:',
+    '```',
+    stderr.slice(0, 3000),
+    '```',
+    ...(stdout.trim() ? ['', 'Stdout:', '```', stdout.slice(0, 1000), '```'] : []),
+    '',
+    'Return the complete corrected project files so the error is resolved cleanly.',
+  ].join('\n');
 }

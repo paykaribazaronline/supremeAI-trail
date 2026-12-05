@@ -4,199 +4,150 @@ import type {
   ModelDetail,
   PlanTier,
   PlatformConfig,
-  UserRole,
   WorkbenchThinkingLevel,
 } from '../types';
 
 export interface SmartIntentResult {
-  enableDeepResearch: boolean;
-  enableSearchGrounding: boolean;
   enableProjectBuilder: boolean;
   enableLiveArtifactSync: boolean;
+  enableSearchGrounding: boolean;
+  enableDeepResearch: boolean;
   enableJsonOutput: boolean;
-  enableKnowledgeGrounding: boolean;
   enableRag: boolean;
-  enableAgentLoop: boolean;
-  enableMoaVerify: boolean;
+  recommendedModelId: string;
   recommendedThinkingLevel: WorkbenchThinkingLevel;
-  recommendedModelId?: string;
-  matchedDocIds: string[];
-  matchedDocs: KnowledgeDoc[];
-  signals: string[];
+  matchedKnowledgeDocIds: string[];
+  reason: string;
 }
 
-export interface ParseSmartIntentInput {
+export function parseSmartIntent(params: {
   promptText: string;
-  attachment?: ChatAttachment;
-  attachments?: ChatAttachment[];
-  knowledgeDocs?: KnowledgeDoc[];
+  attachment?: ChatAttachment | null;
+  knowledgeDocs?: ReadonlyArray<KnowledgeDoc>;
   enableKnowledgeGroundingPref?: boolean;
-}
+}): SmartIntentResult {
+  const text = String(params.promptText || '').trim();
+  const lower = text.toLowerCase();
 
-const DEEP_RESEARCH_RE =
-  /\b(deep\s+research|comprehensive\s+report|in-depth\s+analysis|literature\s+review|market\s+research|multi-source\s+report)\b/i;
-const SEARCH_RE =
-  /\b(latest|today|current|news|price|weather|stock|score|202[5-9]|search\s+the\s+web|live\s+web|recent|who\s+won|release\s+notes)\b/i;
-const PROJECT_BUILD_RE =
-  /\b(build\s+an?\s+(?:app|website|dashboard|game|tool|calculator|portfolio|landing\s+page|ui|project)|create\s+an?\s+(?:react|html|web|python|node)\s+(?:app|site|project|game|dashboard)|full-stack|interactive\s+demo)\b/i;
-const CODE_ARTIFACT_RE =
-  /\b(code|component|script|function|html|css|svg|mermaid|diagram|chart|algorithm|sql|dockerfile)\b/i;
-const JSON_OUTPUT_RE = /\b(return\s+(?:only\s+)?json|strict\s+json|json\s+schema|json\s+format)\b/i;
-const COMPLEX_REASONING_RE =
-  /\b(prove|derive|architecture|distributed|optimize|benchmark|security\s+audit|root\s+cause|debug\s+complex|step\s+by\s+step)\b/i;
+  const enableDeepResearch =
+    /\b(deep research|comprehensive report|in-depth report|market research|literature review|গভীর গবেষণা)\b/i.test(
+      lower
+    );
+  const enableJsonOutput =
+    /\b(return json|json only|strict json|valid json|json schema|json format)\b/i.test(lower);
+  const enableProjectBuilder =
+    /\b(build|create|generate|make|scaffold|design|develop)\b[\s\S]{0,40}\b(app|website|web app|dashboard|landing page|game|tool|portfolio|calculator|todo|react|html|component|ui)\b/i.test(
+      lower
+    ) || /(অ্যাপ|ওয়েবসাইট|ওয়েবসাইট|ড্যাশবোর্ড|গেম)\s*(বানা|তৈরি|লিখ)/i.test(text);
+  const enableLiveArtifactSync =
+    enableProjectBuilder ||
+    /\b(code|script|html|css|svg|chart|diagram|component|function|python|typescript|javascript)\b/i.test(
+      lower
+    );
+  const enableSearchGrounding =
+    !enableJsonOutput &&
+    !enableDeepResearch &&
+    /\b(latest|today|current|news|price|weather|score|2025|2026|live|who is|recent|search|web|আজকে|বর্তমান|সর্বশেষ|খবর)\b/i.test(
+      lower
+    );
 
-export function parseSmartIntent(input: ParseSmartIntentInput): SmartIntentResult {
-  const prompt = String(input.promptText || '').trim();
-  const docs = input.knowledgeDocs || [];
-  const signals: string[] = [];
+  const docs = params.knowledgeDocs ?? [];
+  const matchedKnowledgeDocIds =
+    params.enableKnowledgeGroundingPref && docs.length > 0
+      ? docs
+          .filter((d) => {
+            const title = String(d.title || '').toLowerCase();
+            return title.length >= 3 && lower.includes(title);
+          })
+          .map((d) => d.id)
+      : [];
+  const enableRag =
+    Boolean(params.enableKnowledgeGroundingPref && docs.length > 0) &&
+    (matchedKnowledgeDocIds.length > 0 ||
+      /\b(doc|docs|document|knowledge|pdf|uploaded|file|note|notes|ডকুমেন্ট|ফাইল)\b/i.test(lower));
 
-  const enableDeepResearch = DEEP_RESEARCH_RE.test(prompt);
-  if (enableDeepResearch) signals.push('deep_research');
+  const isComplex =
+    enableProjectBuilder ||
+    enableDeepResearch ||
+    text.length > 350 ||
+    /\b(architect|refactor|optimize|proof|algorithm|debug|security|audit|analyze|compare)\b/i.test(
+      lower
+    );
 
-  const enableJsonOutput = JSON_OUTPUT_RE.test(prompt);
-  if (enableJsonOutput) signals.push('json_output');
+  const recommendedModelId = enableDeepResearch
+    ? 'supreme-deep'
+    : enableSearchGrounding
+      ? 'supremeai-web'
+      : enableProjectBuilder || isComplex
+        ? 'supreme-deep'
+        : 'supreme-spark';
 
-  const enableProjectBuilder = PROJECT_BUILD_RE.test(prompt);
-  if (enableProjectBuilder) signals.push('project_builder');
-
-  const enableLiveArtifactSync = enableProjectBuilder || CODE_ARTIFACT_RE.test(prompt);
-  if (enableLiveArtifactSync && !enableProjectBuilder) signals.push('artifact_sync');
-
-  const enableSearchGrounding = !enableJsonOutput && !enableDeepResearch && SEARCH_RE.test(prompt);
-  if (enableSearchGrounding) signals.push('search_grounding');
-
-  const enableAgentLoop = enableProjectBuilder;
-  const enableMoaVerify = COMPLEX_REASONING_RE.test(prompt) && prompt.length > 160;
-
-  let recommendedThinkingLevel: WorkbenchThinkingLevel = 'MEDIUM';
-  if (enableDeepResearch || COMPLEX_REASONING_RE.test(prompt)) {
-    recommendedThinkingLevel = 'HIGH';
-  } else if (prompt.length < 60 && !enableProjectBuilder && !input.attachment) {
-    recommendedThinkingLevel = 'LOW';
-  }
-
-  const matchedDocIds: string[] = [];
-  const matchedDocs: KnowledgeDoc[] = [];
-  if (input.enableKnowledgeGroundingPref !== false && docs.length > 0 && prompt.length > 4) {
-    const lower = prompt.toLowerCase();
-    for (const doc of docs) {
-      const titleTokens = doc.title
-        .toLowerCase()
-        .split(/[^a-z0-9\u0980-\u09FF]+/)
-        .filter((tok) => tok.length >= 3);
-      if (titleTokens.some((tok) => lower.includes(tok))) {
-        matchedDocIds.push(doc.id);
-        matchedDocs.push(doc);
-      }
-    }
-  }
+  const recommendedThinkingLevel: WorkbenchThinkingLevel =
+    enableDeepResearch || enableProjectBuilder
+      ? 'HIGH'
+      : isComplex
+        ? 'MEDIUM'
+        : 'LOW';
 
   return {
-    enableDeepResearch,
-    enableSearchGrounding,
     enableProjectBuilder,
     enableLiveArtifactSync,
+    enableSearchGrounding,
+    enableDeepResearch,
     enableJsonOutput,
-    enableKnowledgeGrounding: matchedDocIds.length > 0,
-    enableRag: matchedDocIds.length > 0,
-    enableAgentLoop,
-    enableMoaVerify,
+    enableRag,
+    recommendedModelId,
     recommendedThinkingLevel,
-    matchedDocIds,
-    matchedDocs,
-    signals,
+    matchedKnowledgeDocIds,
+    reason: enableDeepResearch
+      ? 'deep_research'
+      : enableProjectBuilder
+        ? 'project_builder'
+        : enableSearchGrounding
+          ? 'search_grounding'
+          : 'general_chat',
   };
 }
 
-export function resolveThinkingParams(level: WorkbenchThinkingLevel): {
-  thinkingLevel: WorkbenchThinkingLevel;
-  reasoningEffort: 'low' | 'medium' | 'high';
-  thinkingBudget: number;
-  defaultThinkingBudget: number;
-  highThinkingEnabled: boolean;
-} {
-  switch (level) {
-    case 'LOW':
-      return {
-        thinkingLevel: 'LOW',
-        reasoningEffort: 'low',
-        thinkingBudget: 1024,
-        defaultThinkingBudget: 1024,
-        highThinkingEnabled: false,
-      };
-    case 'HIGH':
-      return {
-        thinkingLevel: 'HIGH',
-        reasoningEffort: 'high',
-        thinkingBudget: 8192,
-        defaultThinkingBudget: 8192,
-        highThinkingEnabled: true,
-      };
-    case 'XHIGH':
-      return {
-        thinkingLevel: 'XHIGH',
-        reasoningEffort: 'high',
-        thinkingBudget: 16384,
-        defaultThinkingBudget: 16384,
-        highThinkingEnabled: true,
-      };
-    case 'MEDIUM':
-    default:
-      return {
-        thinkingLevel: 'MEDIUM',
-        reasoningEffort: 'medium',
-        thinkingBudget: 4096,
-        defaultThinkingBudget: 4096,
-        highThinkingEnabled: false,
-      };
-  }
-}
-
-const TIER_ORDER: Record<PlanTier, number> = { Free: 0, Pro: 1, Enterprise: 2 };
-
 export function resolveAutoModel(params: {
   promptText: string;
-  attachment?: ChatAttachment;
-  models: ModelDetail[];
-  platformConfig?: Partial<PlatformConfig>;
+  attachment?: ChatAttachment | null;
+  models: ReadonlyArray<ModelDetail>;
+  platformConfig?: PlatformConfig | null;
   userTier?: PlanTier | string;
-  currentRole?: UserRole;
+  currentRole?: string;
   fallbackModel: ModelDetail;
 }): ModelDetail {
-  const { promptText, attachment, models, platformConfig, userTier = 'Free', currentRole, fallbackModel } = params;
-  if (!models || models.length === 0) return fallbackModel;
-
-  const isAdmin = currentRole === 'admin';
-  const tierRank = TIER_ORDER[(userTier as PlanTier) || 'Free'] ?? 0;
-  const policies = platformConfig?.modelPolicies || {};
-
-  const allowed = models.filter((m) => {
-    const policy = policies[m.id];
-    if (policy && policy.enabled === false) return false;
-    if (isAdmin) return true;
-    const reqTier = (policy?.minTier || (m.tier === 'advanced' ? 'Pro' : 'Free')) as PlanTier;
-    return (TIER_ORDER[reqTier] ?? 0) <= tierRank;
+  const intent = parseSmartIntent({
+    promptText: params.promptText,
+    attachment: params.attachment,
   });
+  const byId = (id: string) => params.models.find((m) => m.id === id);
 
-  const pool = allowed.length > 0 ? allowed : models;
-
-  if (attachment?.mimeType?.startsWith('image/')) {
-    const visionModel = pool.find((m) => /gemini|vision|gpt-4o|claude|supreme/i.test(m.id));
+  if (params.attachment?.mimeType?.startsWith('image/')) {
+    const visionModel =
+      params.models.find((m) => m.capabilities?.includes('vision')) ??
+      byId('supreme-deep') ??
+      params.fallbackModel;
     if (visionModel) return visionModel;
   }
 
-  const isComplex = COMPLEX_REASONING_RE.test(promptText) || PROJECT_BUILD_RE.test(promptText);
-  if (isComplex) {
-    const proModel = pool.find((m) => m.tier === 'advanced' || /pro|deep|sonnet|o1|o3|r1|reasoning/i.test(m.id));
-    if (proModel) return proModel;
-  }
+  const candidate = byId(intent.recommendedModelId);
+  if (candidate) return candidate;
+  return params.fallbackModel;
+}
 
-  const defaultId = platformConfig?.defaultModelId;
-  if (defaultId) {
-    const configured = pool.find((m) => m.id === defaultId);
-    if (configured) return configured;
+export function resolveThinkingParams(level: WorkbenchThinkingLevel | string | undefined): {
+  highThinkingEnabled: boolean;
+  reasoningEffort: 'low' | 'medium' | 'high';
+  thinkingBudget: number;
+} {
+  const upper = String(level || 'MEDIUM').toUpperCase();
+  if (upper === 'HIGH' || upper === 'MAX') {
+    return { highThinkingEnabled: true, reasoningEffort: 'high', thinkingBudget: 8192 };
   }
-
-  const fastDefault = pool.find((m) => /flash|auto|core/i.test(m.id));
-  return fastDefault || pool[0] || fallbackModel;
+  if (upper === 'LOW' || upper === 'NONE' || upper === 'OFF') {
+    return { highThinkingEnabled: false, reasoningEffort: 'low', thinkingBudget: 1024 };
+  }
+  return { highThinkingEnabled: false, reasoningEffort: 'medium', thinkingBudget: 4096 };
 }

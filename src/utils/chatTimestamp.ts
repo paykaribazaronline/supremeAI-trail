@@ -1,11 +1,9 @@
 /**
- * Formats a unix timestamp with millisecond precision for chat telemetry.
+ * বাংলা মন্তব্য: চ্যাট মেসেজের মিলিসেকেন্ডসহ টাইমস্ট্যাম্প ও রেসপন্স ডেল্টা ফরম্যাট করে।
  */
-export function formatChatTimestampWithMs(timestamp?: number | null): string {
-  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
-    return '';
-  }
-  const d = new Date(timestamp);
+export function formatChatTimestampWithMs(timestamp: number): string {
+  const safeTs = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
+  const d = new Date(safeTs);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
@@ -13,25 +11,23 @@ export function formatChatTimestampWithMs(timestamp?: number | null): string {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
-export interface ResponseDeltaInfo {
-  diffMs: number;
-  label: string;
-}
-
 export function formatResponseDeltaMs(
-  assistantTimestamp?: number | null,
+  assistantTimestamp: number,
   previousUserTimestamp?: number | null
-): ResponseDeltaInfo | null {
+): string | null {
   if (
-    typeof assistantTimestamp !== 'number' ||
-    typeof previousUserTimestamp !== 'number' ||
     !Number.isFinite(assistantTimestamp) ||
+    typeof previousUserTimestamp !== 'number' ||
     !Number.isFinite(previousUserTimestamp)
   ) {
     return null;
   }
-  const diffMs = Math.round(assistantTimestamp - previousUserTimestamp);
-  if (diffMs < 0 || diffMs > 3_600_000) return null;
-  const label = diffMs < 1000 ? `${diffMs}ms` : `${(diffMs / 1000).toFixed(2)}s`;
-  return { diffMs, label };
+  const delta = assistantTimestamp - previousUserTimestamp;
+  if (delta < 0 || delta > 3_600_000) return null;
+  if (delta < 1_000) return `${Math.round(delta)}ms`;
+  const secs = delta / 1_000;
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = Math.round(secs % 60);
+  return `${mins}m ${rem}s`;
 }

@@ -1,38 +1,25 @@
 /**
- * Merges paginated provider/vault probe rows by id, preferring fresher non-empty probe fields.
+ * বাংলা মন্তব্য: নতুন প্রোব রেজাল্টগুলোকে বিদ্যমান প্রোভাইডার/ভল্ট সারির সাথে ID/key অনুযায়ী মার্জ করে।
  */
-export function mergeProbeRows<T extends { id: string }>(
-  previous: T[] | undefined,
-  incoming: T[] | undefined
+export function mergeProbeRows<T extends { id?: string; key?: string; name?: string }>(
+  existing: T[] | null | undefined,
+  incoming: T[] | null | undefined
 ): T[] {
-  if (!previous?.length) return incoming ? [...incoming] : [];
-  if (!incoming?.length) return [...previous];
+  const base = Array.isArray(existing) ? existing : [];
+  const next = Array.isArray(incoming) ? incoming : [];
+  if (base.length === 0) return [...next];
+  if (next.length === 0) return [...base];
 
-  const byId = new Map<string, T>();
-  for (const row of previous) {
-    byId.set(row.id, row);
-  }
-  for (const row of incoming) {
-    const existing = byId.get(row.id);
-    if (!existing) {
-      byId.set(row.id, row);
-      continue;
-    }
-    const existingRec = existing as Record<string, unknown>;
-    const incomingRec = row as Record<string, unknown>;
-    const incomingChecked =
-      Boolean(incomingRec.lastTestedAt) ||
-      Boolean(incomingRec.lastProbedAt) ||
-      (typeof incomingRec.avgLatencyMs === 'number' && incomingRec.avgLatencyMs > 0);
-    const existingChecked =
-      Boolean(existingRec.lastTestedAt) ||
-      Boolean(existingRec.lastProbedAt) ||
-      (typeof existingRec.avgLatencyMs === 'number' && existingRec.avgLatencyMs > 0);
+  const keyOf = (row: T, idx: number): string =>
+    String(row.id ?? row.key ?? row.name ?? `row_${idx}`);
 
-    if (incomingChecked || !existingChecked) {
-      byId.set(row.id, { ...existing, ...row });
-    }
-  }
+  const map = new Map<string, T>();
+  base.forEach((row, idx) => map.set(keyOf(row, idx), row));
+  next.forEach((row, idx) => {
+    const k = keyOf(row, idx);
+    const prev = map.get(k);
+    map.set(k, prev ? { ...prev, ...row } : row);
+  });
 
-  return Array.from(byId.values());
+  return Array.from(map.values());
 }

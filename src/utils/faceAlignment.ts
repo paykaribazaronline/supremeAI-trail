@@ -1,49 +1,31 @@
-export interface FaceLandmarkBox {
-  cx: number;
-  cy: number;
-  rx: number;
-  ry: number;
-}
-
-export interface FaceLandmarks {
-  leftEye?: FaceLandmarkBox | [number, number, number, number];
-  rightEye?: FaceLandmarkBox | [number, number, number, number];
-  mouth?: FaceLandmarkBox | [number, number, number, number];
-}
-
-export interface ShaderFaceFeatures {
+export interface FaceLandmarkBoxes {
   leftEye: [number, number, number, number];
   rightEye: [number, number, number, number];
   mouth: [number, number, number, number];
 }
 
-function toVec4(
-  box: FaceLandmarkBox | [number, number, number, number] | undefined,
-  fallback: [number, number, number, number]
-): [number, number, number, number] {
-  if (!box) return fallback;
-  if (Array.isArray(box) && box.length === 4 && box.every((n) => Number.isFinite(n))) {
-    return [box[0], box[1], box[2], box[3]];
-  }
-  if (!Array.isArray(box) && Number.isFinite(box.cx) && Number.isFinite(box.cy)) {
-    return [box.cx, box.cy, box.rx || fallback[2], box.ry || fallback[3]];
-  }
-  return fallback;
+export interface RawFaceLandmarks {
+  leftEye?: [number, number, number, number];
+  rightEye?: [number, number, number, number];
+  mouth?: [number, number, number, number];
 }
 
 /**
- * Converts normalized face landmarks into shader-space vec4 feature boxes
- * (uCenter, vCenter, halfWidth, halfHeight).
+ * বাংলা মন্তব্য: ফেস ল্যান্ডমার্ক বক্সগুলোকে WebGL হলোগ্রাম শেডার ইউনিফর্মে রূপান্তর করে।
  */
 export function landmarksToShaderFeatures(
-  landmarks?: FaceLandmarks | null
-): ShaderFaceFeatures | null {
+  landmarks?: RawFaceLandmarks | null
+): FaceLandmarkBoxes | null {
   if (!landmarks) return null;
-  if (!landmarks.leftEye && !landmarks.rightEye && !landmarks.mouth) return null;
+  const validQuad = (v: unknown): v is [number, number, number, number] =>
+    Array.isArray(v) && v.length === 4 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
 
-  return {
-    leftEye: toVec4(landmarks.leftEye, [0.41, 0.56, 0.055, 0.028]),
-    rightEye: toVec4(landmarks.rightEye, [0.59, 0.56, 0.055, 0.028]),
-    mouth: toVec4(landmarks.mouth, [0.5, 0.36, 0.075, 0.032]),
-  };
+  if (validQuad(landmarks.leftEye) && validQuad(landmarks.rightEye) && validQuad(landmarks.mouth)) {
+    return {
+      leftEye: landmarks.leftEye,
+      rightEye: landmarks.rightEye,
+      mouth: landmarks.mouth,
+    };
+  }
+  return null;
 }

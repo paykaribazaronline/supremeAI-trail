@@ -1,121 +1,167 @@
 import type { MemoryKind, SavedMemory } from '../services/userMemoryService';
 
+export interface IncomingSharePayload {
+  title?: string;
+  text?: string;
+  url?: string;
+  source?: string;
+}
+
 export interface ExtractedMemoryCandidate {
   content: string;
   kind: MemoryKind;
-  sourceRef: string;
-}
-
-export interface SharedTextPayloadLike {
+  sourceRef?: string | null;
   title?: string;
-  text: string;
-  url?: string;
-  action?: string;
+  source?: string;
+  tags?: string[];
 }
 
-export function detectSharedPayloadSource(payload: SharedTextPayloadLike): string {
-  const hay = `${payload.url || ''} ${payload.title || ''} ${payload.text || ''}`.toLowerCase();
-  if (hay.includes('whatsapp') || hay.includes('wa.me')) return 'whatsapp';
-  if (hay.includes('telegram') || hay.includes('t.me')) return 'telegram';
-  if (hay.includes('gmail') || hay.includes('mail.google')) return 'gmail';
-  if (hay.includes('facebook') || hay.includes('messenger')) return 'messenger';
-  if (hay.includes('http://') || hay.includes('https://')) return 'browser';
+function normalizeForDedup(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+export function detectSharedPayloadSource(
+  payload: string | IncomingSharePayload,
+  hintUrl?: string
+): string {
+  const text = typeof payload === 'string' ? payload : `${payload.title || ''} ${payload.text || ''}`;
+  const url = typeof payload === 'string' ? hintUrl || '' : payload.url || hintUrl || '';
+  const explicit = typeof payload === 'string' ? '' : String(payload.source || '').trim();
+  if (explicit) return explicit;
+
+  const sample = `${url} ${text}`.toLowerCase();
+  if (/chatgpt\.com|chat\.openai\.com/.test(sample)) return 'chatgpt';
+  if (/claude\.ai/.test(sample)) return 'claude';
+  if (/gemini\.google\.com/.test(sample)) return 'gemini';
+  if (/perplexity\.ai/.test(sample)) return 'perplexity';
+  if (/github\.com/.test(sample)) return 'github';
+  if (/mail\.google\.com|gmail/.test(sample)) return 'gmail';
+  if (/whatsapp/.test(sample)) return 'whatsapp';
+  if (/telegram|t\.me/.test(sample)) return 'telegram';
   return 'mobile-share';
 }
 
-function dedupeCandidates(
-  items: ExtractedMemoryCandidate[],
-  existing: SavedMemory[] = []
-): ExtractedMemoryCandidate[] {
-  const existingSet = new Set(existing.map((m) => m.content.trim().toLowerCase()));
-  const seen = new Set<string>();
-  const out: ExtractedMemoryCandidate[] = [];
-  for (const item of items) {
-    const key = item.content.trim().toLowerCase();
-    if (!key || key.length < 8 || existingSet.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-    if (out.length >= 6) break;
+export function buildMemoryItemsFromSharedText(
+  payload: string | IncomingSharePayload,
+  opts?: { source?: string; title?: string; url?: string }
+): string[] {
+  const rawText = typeof payload === 'string' ? payload : String(payload.text || '');
+  const title = typeof payload === 'string' ? opts?.title : payload.title || opts?.title;
+  const clean = rawText.trim();
+  if (!clean && !title) return [];
+
+  const paragraphs = clean
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter((p) => p.length >= 12);
+
+  if (paragraphs.length === 0) {
+    const fallback = [title, clean].filter(Boolean).join(': ').trim();
+    return fallback ? [fallback.slice(0, 500)] : [];
   }
-  return out;
+
+  return paragraphs.slice(0, 8).map((p, idx) => {
+    const prefix = idx === 0 && title && !p.startsWith(title) ? `${title}: ` : '';
+    return `${prefix}${p}`.slice(0, 500);
+  });
 }
 
-export function buildMemoryItemsFromSharedText(
-  payload: SharedTextPayloadLike,
-  existingMemories: SavedMemory[] = []
-): string[] {
-  const lines = String(payload.text || '')
+export function extractMemoriesFromInboxMessage(message: {
+  messageId?: string;
+  subject?: string;
+  sender?: string;
+  body?: string;
+  snippet?: string;
+  channel?: string;
+  existingMemories?: ReadonlyArray<SavedMemory>;
+}): ExtractedMemoryCandidate[] {
+  const body = String(message.body || message.snippet || '').trim();
+  if (!body) return [];
+
+  const existingSet = new Set(
+    (message.existingMemories || []).map((m) => normalizeForDedup(m.content))
+  );
+  const source = message.channel || 'inbox';
+  const sourceRef = message.messageId ? `${source}:${message.messageId}` : source;
+  const title = (message.subject || message.sender || 'Inbox Message').trim().slice(0, 80);
+
+  const rawLines = body
     .split(/\n+/)
     .map((l) => l.trim())
-    .filter((l) => l.length >= 12);
-
-  const sourceRef = payload.url || payload.title || 'external-share';
+    .filter((l) => l.length >= 15);
   const candidates: ExtractedMemoryCandidate[] = [];
 
-  if (payload.title && payload.text) {
-    candidates.push({
-      content: `${payload.title.trim()}: ${payload.text.trim().slice(0, 220)}`,
-      kind: 'fact',
-      sourceRef,
-    });
-  }
-
-  for (const line of lines.slice(0, 4)) {
-    const kind: MemoryKind = /\b(todo|deadline|due|remind|call|meet|submit)\b/i.test(line)
+  for (const line of rawLines.slice(0, 4)) {
+    const lower = line.toLowerCase();
+    const kind: MemoryKind = /\b(todo|action|deadline|please|need to|follow up|remind|deliver)\b/i.test(lower)
       ? 'task'
-      : 'fact';
-    candidates.push({
-      content: line.slice(0, 240),
-      kind,
-      sourceRef,
-    });
+      : /\b(decided|agreed|approved|confirmed|will use|chosen)\b/i.test(lower)
+        ? 'decision'
+        : /\b(prefer|favorite|always|never)\b/i.test(lower)
+          ? 'preference'
+          : 'fact';
+    const content = `${message.subject ? `[${message.subject}] ` : ''}${line}`.slice(0, 480);
+    if (!existingSet.has(normalizeForDedup(content))) {
+      candidates.push({
+        content,
+        kind,
+        sourceRef,
+        title,
+        source,
+        tags: [source, 'inbox'],
+      });
+    }
   }
 
-  return dedupeCandidates(candidates, existingMemories).map((c) => c.content);
-}
-
-export function extractMemoriesFromInboxMessage(params: {
-  channel: string;
-  sender: string;
-  subject?: string;
-  body: string;
-  messageId: string;
-  existingMemories?: SavedMemory[];
-}): ExtractedMemoryCandidate[] {
-  const { channel, sender, subject, body, messageId, existingMemories = [] } = params;
-  const sourceRef = `${channel}:${messageId}`;
-  const candidates: ExtractedMemoryCandidate[] = [];
-
-  const summaryHeader = subject ? `${subject} (from ${sender})` : `Message from ${sender}`;
-  const cleanBody = String(body || '').replace(/\s+/g, ' ').trim();
-  if (cleanBody) {
-    candidates.push({
-      content: `${summaryHeader}: ${cleanBody.slice(0, 220)}`,
-      kind: /\b(action|deadline|invoice|meeting|schedule|confirm|reply)\b/i.test(cleanBody)
-        ? 'task'
-        : 'fact',
-      sourceRef,
-    });
+  if (candidates.length === 0) {
+    const fallback = `${message.sender ? `From ${message.sender}: ` : ''}${body}`.slice(0, 480);
+    if (!existingSet.has(normalizeForDedup(fallback))) {
+      candidates.push({
+        content: fallback,
+        kind: 'fact',
+        sourceRef,
+        title,
+        source,
+        tags: [source, 'inbox'],
+      });
+    }
   }
 
-  return dedupeCandidates(candidates, existingMemories);
+  return candidates;
 }
 
-export function extractMemoriesFromBrowserPage(params: {
+export function extractMemoriesFromBrowserPage(page: {
   url: string;
   title?: string;
   textPreview?: string;
-  existingMemories?: SavedMemory[];
+  existingMemories?: ReadonlyArray<SavedMemory>;
 }): ExtractedMemoryCandidate[] {
-  const { url, title, textPreview, existingMemories = [] } = params;
-  const cleanText = String(textPreview || '').replace(/\s+/g, ' ').trim();
-  const candidates: ExtractedMemoryCandidate[] = [];
-  if (title || cleanText) {
-    candidates.push({
-      content: `${title || url} — ${cleanText.slice(0, 220)}`.trim(),
-      kind: 'fact',
-      sourceRef: url,
-    });
+  const preview = String(page.textPreview || '').trim();
+  if (!preview && !page.title) return [];
+
+  const existingSet = new Set(
+    (page.existingMemories || []).map((m) => normalizeForDedup(m.content))
+  );
+  const source = detectSharedPayloadSource(preview, page.url);
+  const title = (page.title || page.url || 'Browser Page').trim().slice(0, 80);
+  const content = `${title} (${page.url}) — ${preview}`.trim().slice(0, 480);
+
+  if (existingSet.has(normalizeForDedup(content))) {
+    return [];
   }
-  return dedupeCandidates(candidates, existingMemories);
+
+  return [
+    {
+      content,
+      kind: 'doc_chunk',
+      sourceRef: page.url,
+      title,
+      source,
+      tags: [source, 'browser'],
+    },
+  ];
 }

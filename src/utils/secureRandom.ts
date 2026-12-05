@@ -1,27 +1,17 @@
 /**
- * Cryptographically strong random token generator usable in both Node.js and browser runtimes.
+ * বাংলা মন্তব্য: ক্রিপ্টোগ্রাফিকভাবে নিরাপদ র‍্যান্ডম টোকেন জেনারেটর (ব্রাউজার ও Node উভয় পরিবেশেই চলে)।
  */
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-
 export function secureRandomToken(length = 16): string {
-  const safeLen = Math.max(1, Math.floor(Number.isFinite(length) ? length : 16));
-  const bytes = new Uint8Array(safeLen);
-  const cryptoObj =
-    typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function'
-      ? globalThis.crypto
-      : null;
-
-  if (cryptoObj) {
-    cryptoObj.getRandomValues(bytes);
+  const safeLength = Math.max(1, Math.min(256, Math.floor(length)));
+  const bytes = new Uint8Array(Math.ceil(safeLength / 2) + 2);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
   } else {
-    for (let i = 0; i < safeLen; i += 1) {
+    for (let i = 0; i < bytes.length; i += 1) {
       bytes[i] = Math.floor(Math.random() * 256);
     }
   }
-
-  let out = '';
-  for (let i = 0; i < safeLen; i += 1) {
-    out += ALPHABET[bytes[i] % ALPHABET.length];
-  }
-  return out;
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, safeLength);
 }

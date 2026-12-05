@@ -1,32 +1,32 @@
-export interface PasswordPolicyResult {
+export interface PasswordValidationResult {
   valid: boolean;
-  reason?: string;
-  errors: string[];
+  error?: string;
+  reasons: string[];
 }
 
-const MIN_LENGTH = 8;
-const MAX_LENGTH = 128;
+/**
+ * বাংলা মন্তব্য: সাইনআপ পাসওয়ার্ডের ন্যূনতম নিরাপত্তা নীতি যাচাই করে।
+ */
+export function validateSignupPassword(password: string): PasswordValidationResult {
+  const value = typeof password === 'string' ? password : '';
+  const reasons: string[] = [];
 
-export function validateSignupPassword(password: string): PasswordPolicyResult {
-  const value = String(password || '');
-  const errors: string[] = [];
-
-  if (value.length < MIN_LENGTH) {
-    errors.push(`Password must be at least ${MIN_LENGTH} characters long.`);
+  if (value.length < 8) {
+    reasons.push('Password must be at least 8 characters long.');
   }
-  if (value.length > MAX_LENGTH) {
-    errors.push(`Password must be at most ${MAX_LENGTH} characters long.`);
+  if (value.length > 128) {
+    reasons.push('Password must be 128 characters or fewer.');
   }
-  if (!/[a-zA-Z]/.test(value)) {
-    errors.push('Password must include at least one letter.');
+  if (!/[A-Za-z]/.test(value)) {
+    reasons.push('Password must include at least one letter.');
   }
   if (!/\d/.test(value)) {
-    errors.push('Password must include at least one number.');
+    reasons.push('Password must include at least one number.');
   }
 
   return {
-    valid: errors.length === 0,
-    reason: errors[0],
-    errors,
+    valid: reasons.length === 0,
+    error: reasons[0],
+    reasons,
   };
 }

@@ -1,113 +1,130 @@
-export interface PayloadMetric {
+export interface PayloadMetricSpec {
+  label: string;
+  path: string;
+  unit?: string;
+}
+
+export interface PayloadMetricValue {
   label: string;
   value: string | number;
   unit?: string;
 }
 
+export interface PayloadSummaryOptions {
+  collectionKeys?: ReadonlyArray<string>;
+  metrics?: ReadonlyArray<PayloadMetricSpec>;
+}
+
 export interface PayloadSummary {
-  kind: 'array' | 'object' | 'primitive' | 'empty' | 'unknown';
+  kind: 'empty' | 'array' | 'object' | 'primitive' | 'unknown';
   records: number | null;
   topKeys: string[];
   keyCount: number;
-  metrics: PayloadMetric[];
+  metrics: PayloadMetricValue[];
   bytes: number;
+  keys?: string[];
 }
 
-export interface SummarizePayloadOptions {
-  collectionKeys?: readonly string[];
-  metrics?: ReadonlyArray<{
-    label: string;
-    path?: string;
-    key?: string;
-    unit?: string;
-    extract?: (data: unknown) => string | number | null | undefined;
-  }>;
+function measureBytes(payload: unknown): number {
+  try {
+    return JSON.stringify(payload).length;
+  } catch {
+    return 0;
+  }
 }
 
-function readPath(obj: unknown, dottedPath: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
+function readPath(obj: Record<string, unknown>, path: string): unknown {
+  const parts = String(path || '').split('.').filter(Boolean);
   let cur: unknown = obj;
-  for (const seg of dottedPath.split('.')) {
-    if (!cur || typeof cur !== 'object' || !(seg in (cur as Record<string, unknown>))) {
+  for (const part of parts) {
+    if (cur && typeof cur === 'object' && part in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[part];
+    } else {
       return undefined;
     }
-    cur = (cur as Record<string, unknown>)[seg];
   }
   return cur;
 }
 
+/**
+ * বাংলা মন্তব্য: ফেডারেশন স্ন্যাপশট পে-লোডের আকার ও রেকর্ড সংখ্যা নিরাপদে হিসাব করে।
+ */
 export function summarizePayload(
-  data: unknown,
-  options: SummarizePayloadOptions = {}
+  payload: unknown,
+  options?: PayloadSummaryOptions
 ): PayloadSummary {
-  if (data === null || data === undefined) {
-    return { kind: 'empty', records: null, topKeys: [], keyCount: 0, metrics: [], bytes: 0 };
+  if (payload === null || payload === undefined) {
+    return { kind: 'empty', records: 0, topKeys: [], keyCount: 0, metrics: [], bytes: 0 };
   }
 
-  let bytes: number;
-  try {
-    bytes = JSON.stringify(data).length;
-  } catch {
-    bytes = 0;
-  }
+  const bytes = measureBytes(payload);
 
-  if (Array.isArray(data)) {
+  if (Array.isArray(payload)) {
     return {
       kind: 'array',
-      records: data.length,
+      records: payload.length,
       topKeys: [],
-      keyCount: data.length,
+      keyCount: 0,
       metrics: [],
       bytes,
     };
   }
 
-  if (typeof data === 'object') {
-    const record = data as Record<string, unknown>;
-    const keys = Object.keys(record);
-    let records: number | null = null;
+  if (typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    const allKeys = Object.keys(obj);
+    const topKeys = allKeys.slice(0, 12);
     const candidateKeys = [
-      ...(options.collectionKeys || []),
+      ...(options?.collectionKeys ?? []),
       'items',
       'records',
-      'rows',
       'data',
-      'results',
-      'list',
+      'services',
+      'models',
+      'alerts',
+      'incidents',
+      'users',
+      'sessions',
+      'runs',
+      'pulls',
     ];
-    for (const k of candidateKeys) {
-      const v = record[k];
-      if (Array.isArray(v)) {
-        records = v.length;
+    let records: number | null = null;
+    for (const key of candidateKeys) {
+      if (Array.isArray(obj[key])) {
+        records = (obj[key] as unknown[]).length;
         break;
       }
     }
+    if (records === null && allKeys.length > 0) {
+      records = 1;
+    }
 
-    const metrics: PayloadMetric[] = [];
-    if (Array.isArray(options.metrics)) {
-      for (const spec of options.metrics) {
-        const val = spec.extract
-          ? spec.extract(data)
-          : readPath(data, spec.path || spec.key || '');
-        if (typeof val === 'string' || typeof val === 'number') {
-          metrics.push({ label: spec.label, value: val, ...(spec.unit ? { unit: spec.unit } : {}) });
-        }
+    const metrics: PayloadMetricValue[] = [];
+    for (const spec of options?.metrics ?? []) {
+      const val = readPath(obj, spec.path);
+      if (typeof val === 'number' || typeof val === 'string') {
+        metrics.push({
+          label: spec.label,
+          value: val,
+          ...(spec.unit ? { unit: spec.unit } : {}),
+        });
       }
     }
 
     return {
       kind: 'object',
       records,
-      topKeys: keys.slice(0, 12),
-      keyCount: keys.length,
+      topKeys,
+      keyCount: allKeys.length,
       metrics,
       bytes,
+      keys: topKeys,
     };
   }
 
   return {
     kind: 'primitive',
-    records: null,
+    records: 1,
     topKeys: [],
     keyCount: 0,
     metrics: [],

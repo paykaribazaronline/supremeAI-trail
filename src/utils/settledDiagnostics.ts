@@ -1,19 +1,21 @@
 import { logger } from './logger';
 
 /**
- * Logs any rejected entries from a Promise.allSettled batch without throwing.
+ * বাংলা মন্তব্য: Promise.allSettled-এর rejected ফলাফলগুলো নীরবে হারিয়ে না গিয়ে লগ করে।
  */
 export function logSettledRejections(
-  context: string,
-  settled: readonly PromiseSettledResult<unknown>[],
-  labels?: readonly string[]
+  scope: string,
+  results: ReadonlyArray<PromiseSettledResult<unknown>>,
+  labels?: ReadonlyArray<string>
 ): number {
   let rejectedCount = 0;
-  settled.forEach((result, idx) => {
+  results.forEach((result, index) => {
     if (result.status === 'rejected') {
       rejectedCount += 1;
-      const label = labels?.[idx] ? ` [${labels[idx]}]` : ` [#${idx}]`;
-      logger.debug(`${context}${label} failed`, result.reason);
+      const label = labels?.[index] ?? `#${index}`;
+      const reason =
+        result.reason instanceof Error ? result.reason.message : String(result.reason ?? 'unknown');
+      logger.debug(`[${scope}] settled rejection (${label}): ${reason}`);
     }
   });
   return rejectedCount;

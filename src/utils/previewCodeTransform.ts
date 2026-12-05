@@ -1,80 +1,75 @@
-const DEFAULT_REACT_HOOKS = [
+const DEFAULT_REACT_BINDINGS = [
   'useState',
   'useEffect',
-  'useRef',
   'useMemo',
   'useCallback',
+  'useRef',
   'useReducer',
   'useContext',
   'createContext',
   'Fragment',
 ];
 
-export interface TransformedPreviewCode {
+export interface BrowserPreviewTransformResult {
   transformedCode: string;
   usesEsmImports: boolean;
   importMapJson: string;
   reactBindings: string[];
 }
 
-export function transformCodeForBrowserPreview(rawSource: string): TransformedPreviewCode {
-  let code = String(rawSource || '');
-  const externalPackages = new Set<string>();
-
-  // Strip React imports and collect any external bare package specifiers
-  code = code.replace(
-    /^\s*import\s+([^;\n]+?)\s+from\s+['"]([^'"]+)['"]\s*;?\s*$/gm,
-    (_full, clause: string, spec: string) => {
-      if (spec === 'react' || spec === 'react-dom' || spec === 'react-dom/client') {
-        return '';
-      }
-      if (spec.endsWith('.css') || spec.startsWith('.')) {
-        return '';
-      }
-      externalPackages.add(spec);
-      const cleanClause = clause.trim();
-      if (cleanClause.startsWith('{')) {
-        return `const ${cleanClause} = await import(${JSON.stringify(spec)});`;
-      }
-      if (cleanClause.startsWith('* as ')) {
-        const alias = cleanClause.slice(5).trim();
-        return `const ${alias} = await import(${JSON.stringify(spec)});`;
-      }
-      return `const __mod_${externalPackages.size} = await import(${JSON.stringify(spec)}); const ${cleanClause} = __mod_${externalPackages.size}.default || __mod_${externalPackages.size};`;
-    }
-  );
-
-  // Strip side-effect CSS imports
-  code = code.replace(/^\s*import\s+['"][^'"]+\.css['"]\s*;?\s*$/gm, '');
-
-  // Rewrite default exports to __DefaultExport__
-  code = code.replace(
-    /export\s+default\s+function\s+([A-Za-z_$][\w$]*)/,
-    'function $1'
-  );
-  if (/export\s+default\s+function\s*\(/.test(code)) {
-    code = code.replace(/export\s+default\s+function\s*\(/, 'const __DefaultExport__ = function(');
-  } else if (/export\s+default\s+/.test(code)) {
-    code = code.replace(/export\s+default\s+/, 'const __DefaultExport__ = ');
-  } else {
-    const fnMatch = rawSource.match(/export\s+default\s+function\s+([A-Za-z_$][\w$]*)/);
-    if (fnMatch?.[1]) {
-      code += `\nconst __DefaultExport__ = ${fnMatch[1]};`;
-    }
-  }
-
-  // Strip named `export ` modifiers
-  code = code.replace(/^\s*export\s+(?=(?:const|let|var|function|class|interface|type|enum)\b)/gm, '');
-
+/**
+ * বাংলা মন্তব্য: React/TSX স্নিপেটকে লাইভ ব্রাউজার প্রিভিউর উপযোগী কোডে রূপান্তর করে।
+ */
+export function transformCodeForBrowserPreview(source: string): BrowserPreviewTransformResult {
+  const reactBindingSet = new Set<string>(DEFAULT_REACT_BINDINGS);
   const imports: Record<string, string> = {};
-  for (const pkg of externalPackages) {
-    imports[pkg] = `https://esm.sh/${pkg}`;
+  let usesEsmImports = false;
+
+  const lines = String(source || '').split('\n');
+  const keptLines: string[] = [];
+
+  for (const line of lines) {
+    const reactImport = line.match(/^\s*import\s+(?:React\s*,?\s*)?(?:\{([^}]+)\})?\s*from\s+['"]react['"]\s*;?\s*$/);
+    if (reactImport) {
+      if (reactImport[1]) {
+        for (const spec of reactImport[1].split(',')) {
+          const clean = spec.replace(/\btype\s+/g, '').trim().split(/\s+as\s+/)[0];
+          if (clean) reactBindingSet.add(clean);
+        }
+      }
+      continue;
+    }
+    if (/^\s*import\s+.*from\s+['"]react-dom(?:\/client)?['"]\s*;?\s*$/.test(line)) {
+      continue;
+    }
+    if (/^\s*import\s+['"][^'"]+\.css['"]\s*;?\s*$/.test(line)) {
+      continue;
+    }
+    const otherImport = line.match(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]\s*;?\s*$/);
+    if (otherImport) {
+      const pkg = otherImport[1];
+      if (!pkg.startsWith('.') && !pkg.startsWith('/')) {
+        usesEsmImports = true;
+        imports[pkg] = `https://esm.sh/${pkg}`;
+      }
+      continue;
+    }
+    keptLines.push(line);
   }
 
+  let transformedCode = keptLines.join('\n');
+  transformedCode = transformedCode
+    .replace(/export\s+default\s+function\s+([A-Za-z_]\w*)/g, 'function $1')
+    .replace(/export\s+default\s+function\s*\(/g, 'const __DefaultExport__ = function(')
+    .replace(/export\s+default\s+([A-Za-z_]\w*)\s*;?/g, 'const __DefaultExport__ = $1;')
+    .replace(/export\s+default\s+/g, 'const __DefaultExport__ = ')
+    .replace(/\bexport\s+(?=(?:const|let|var|function|class|interface|type)\b)/g, '');
+
+  const importMapJson = JSON.stringify({ imports }, null, 2);
   return {
-    transformedCode: code,
-    usesEsmImports: externalPackages.size > 0,
-    importMapJson: JSON.stringify({ imports }, null, 2),
-    reactBindings: DEFAULT_REACT_HOOKS,
+    transformedCode,
+    usesEsmImports,
+    importMapJson,
+    reactBindings: Array.from(reactBindingSet),
   };
 }

@@ -1,139 +1,126 @@
-import type { VirtualProjectFile, ProjectRuntime } from './artifactStreamParser';
+import type { ProjectRuntime, VirtualProjectFile } from './artifactStreamParser';
+import { executeVirtualPhpProject } from './phpPreviewRuntime';
+import { buildPyodideSandboxHtml } from './pyodideRunner';
 
 export interface ServerProjectRunResult {
   ok?: boolean;
-  runtime?: string;
-  entryFile?: string;
-  exitCode: number | null;
+  runtime: string;
   stdout: string;
   stderr: string;
-  durationMs?: number;
-  htmlOutput?: string;
+  exitCode: number | null;
+  entryFile?: string;
   error?: string;
+  durationMs?: number;
+  previewHtml?: string;
 }
 
 export interface ProjectRenderPlan {
-  mode: 'html' | 'bundled-jsx' | 'server-output' | 'source';
+  mode: 'html' | 'react' | 'php' | 'python' | 'server-console';
   srcDoc?: string;
   bundledCode?: string;
   bundledLang?: string;
   extraCss?: string;
-  label?: string;
-  routes: string[];
+  entryPath: string;
+  routes?: string[];
 }
 
 export function bundleMultiFileWebProject(
-  files: VirtualProjectFile[],
+  files: ReadonlyArray<VirtualProjectFile>,
   entryPath?: string
-): { html?: string; code?: string; lang?: string; extraCss: string } {
-  const cssFiles = files.filter((f) => f.path.toLowerCase().endsWith('.css'));
-  const extraCss = cssFiles.map((f) => f.content).join('\n\n');
-
+): { html: string; css: string; js: string; entryPath: string } {
   const htmlFile =
     files.find((f) => f.path === entryPath && /\.html?$/i.test(f.path)) ||
-    files.find((f) => /(?:^|\/)index\.html?$/i.test(f.path)) ||
+    files.find((f) => /index\.html?$/i.test(f.path)) ||
     files.find((f) => /\.html?$/i.test(f.path));
-
-  if (htmlFile) {
-    let html = htmlFile.content;
-    if (extraCss) {
-      const safeCss = extraCss.replace(/<\/style>/gi, '<\\/style>');
-      html = /<\/head>/i.test(html)
-        ? html.replace(/<\/head>/i, `<style>${safeCss}</style>\n</head>`)
-        : `<style>${safeCss}</style>\n${html}`;
-    }
-    const jsFiles = files.filter((f) => /\.(?:m?js)$/i.test(f.path) && f.path !== htmlFile.path);
-    if (jsFiles.length > 0) {
-      const combinedJs = jsFiles
-        .map((f) => f.content.replace(/<\/script>/gi, '<\\/script>'))
-        .join('\n;\n');
-      html = /<\/body>/i.test(html)
-        ? html.replace(/<\/body>/i, `<script>${combinedJs}</script>\n</body>`)
-        : `${html}\n<script>${combinedJs}</script>`;
-    }
-    return { html, extraCss };
-  }
-
-  const entry =
-    files.find((f) => f.path === entryPath) ||
-    files.find((f) => /(?:App|main|index)\.(?:tsx|jsx|ts|js)$/i.test(f.path)) ||
-    files[0];
-
-  if (!entry) return { extraCss };
-
-  const helperModules = files
-    .filter((f) => f.path !== entry.path && /\.(?:tsx|jsx|ts|js)$/i.test(f.path))
-    .map((f) =>
-      f.content
-        .replace(/^\s*import\s+[^;\n]+from\s+['"]\.[^'"]+['"]\s*;?\s*$/gm, '')
-        .replace(/^\s*export\s+default\s+/gm, '')
-        .replace(/^\s*export\s+/gm, '')
-    )
+  const css = files
+    .filter((f) => /\.css$/i.test(f.path))
+    .map((f) => f.content)
+    .join('\n\n');
+  const js = files
+    .filter((f) => /\.(m?js|ts)$/i.test(f.path) && !/\.d\.ts$/i.test(f.path))
+    .map((f) => f.content)
     .join('\n\n');
 
-  const cleanEntry = entry.content.replace(
-    /^\s*import\s+[^;\n]+from\s+['"]\.[^'"]+['"]\s*;?\s*$/gm,
-    ''
-  );
+  let html = htmlFile?.content || '<!doctype html><html><head><meta charset="utf-8" /></head><body><div id="app"></div></body></html>';
+  const safeCss = css.replace(/<\/style>/gi, '<\\/style>');
+  const safeJs = js.replace(/<\/script>/gi, '<\\/script>');
 
-  return {
-    code: helperModules ? `${helperModules}\n\n${cleanEntry}` : cleanEntry,
-    lang: entry.lang || (entry.path.endsWith('.tsx') ? 'tsx' : 'jsx'),
-    extraCss,
-  };
+  if (safeCss.trim()) {
+    html = /<\/head>/i.test(html)
+      ? html.replace(/<\/head>/i, `<style>\n${safeCss}\n</style>\n</head>`)
+      : `<style>\n${safeCss}\n</style>\n${html}`;
+  }
+  if (safeJs.trim()) {
+    html = /<\/body>/i.test(html)
+      ? html.replace(/<\/body>/i, `<script>\n${safeJs}\n</script>\n</body>`)
+      : `${html}\n<script>\n${safeJs}\n</script>`;
+  }
+
+  return { html, css, js, entryPath: htmlFile?.path || entryPath || 'index.html' };
 }
 
 export function resolveProjectRenderPlan(params: {
-  files: VirtualProjectFile[];
+  files: ReadonlyArray<VirtualProjectFile>;
   entryPath?: string;
   runtime?: ProjectRuntime | string;
   activeRoute?: string;
   phpMethod?: string;
-  phpFormData?: string | Record<string, string>;
+  phpFormData?: Record<string, string>;
   serverRunResult?: ServerProjectRunResult | null;
   isRunning?: boolean;
   darkMode?: boolean;
 }): ProjectRenderPlan {
-  const { files, entryPath, runtime, serverRunResult, darkMode = true } = params;
-  const phpRoutes = files
-    .filter((f) => /\.php$/i.test(f.path))
-    .map((f) => '/' + f.path.replace(/^\/+/, '').replace(/^index\.php$/i, ''));
-  const routes = phpRoutes.length > 0 ? Array.from(new Set(['/', ...phpRoutes])) : ['/'];
+  const { files, entryPath, runtime, darkMode = true } = params;
+  const effectiveEntry = entryPath || files[0]?.path || 'index.html';
 
-  if (!files || files.length === 0) {
-    return { mode: 'source', routes };
+  if (runtime === 'php' || files.some((f) => /\.php$/i.test(f.path))) {
+    const php = executeVirtualPhpProject({
+      files,
+      entryPath: effectiveEntry,
+      route: params.activeRoute || '/',
+      method: params.phpMethod || 'GET',
+      formData: params.phpFormData,
+    });
+    return { mode: 'php', srcDoc: php.html, entryPath: effectiveEntry, routes: php.routes };
   }
 
-  if (serverRunResult?.htmlOutput) {
-    return { mode: 'html', srcDoc: serverRunResult.htmlOutput, routes };
-  }
-
-  if (runtime === 'php' || runtime === 'node' || runtime === 'shell') {
-    if (serverRunResult) {
-      const bg = darkMode ? '#0b1120' : '#f8fafc';
-      const fg = darkMode ? '#e2e8f0' : '#0f172a';
-      const esc = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      return {
-        mode: 'server-output',
-        srcDoc: `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;font-family:monospace;background:${bg};color:${fg};white-space:pre-wrap;}</style></head><body>${esc(serverRunResult.stdout || '')}${serverRunResult.stderr ? `<div style="color:#f43f5e;margin-top:8px">${esc(serverRunResult.stderr)}</div>` : ''}</body></html>`,
-        routes,
-      };
-    }
-  }
-
-  const bundled = bundleMultiFileWebProject(files, entryPath);
-  if (bundled.html) {
-    return { mode: 'html', srcDoc: bundled.html, extraCss: bundled.extraCss, routes };
-  }
-  if (bundled.code) {
+  if (runtime === 'python' || /\.py$/i.test(effectiveEntry)) {
+    const pyFile = files.find((f) => f.path === effectiveEntry) || files.find((f) => /\.py$/i.test(f.path));
     return {
-      mode: 'bundled-jsx',
-      bundledCode: bundled.code,
-      bundledLang: bundled.lang || 'tsx',
-      extraCss: bundled.extraCss,
-      routes,
+      mode: 'python',
+      srcDoc: buildPyodideSandboxHtml({
+        code: pyFile?.content || '',
+        runId: 'py_project',
+        darkMode,
+        mode: 'preview',
+      }),
+      entryPath: pyFile?.path || effectiveEntry,
     };
   }
-  return { mode: 'source', routes };
+
+  const reactEntry =
+    files.find((f) => f.path === effectiveEntry && /\.(tsx|jsx)$/i.test(f.path)) ||
+    files.find((f) => /App\.(tsx|jsx)$/i.test(f.path)) ||
+    files.find((f) => /\.(tsx|jsx)$/i.test(f.path));
+
+  if (reactEntry) {
+    const extraCss = files
+      .filter((f) => /\.css$/i.test(f.path))
+      .map((f) => f.content)
+      .join('\n\n');
+    return {
+      mode: 'react',
+      bundledCode: reactEntry.content,
+      bundledLang: reactEntry.path.endsWith('.jsx') ? 'jsx' : 'tsx',
+      extraCss,
+      entryPath: reactEntry.path,
+    };
+  }
+
+  const bundled = bundleMultiFileWebProject(files, effectiveEntry);
+  return {
+    mode: 'html',
+    srcDoc: bundled.html,
+    entryPath: bundled.entryPath,
+  };
 }

@@ -1,54 +1,74 @@
-export type SandboxRuntime = 'javascript' | 'typescript' | 'tsx' | 'html' | 'json';
+export type SandboxRuntime =
+  | 'javascript'
+  | 'typescript'
+  | 'html'
+  | 'jsx'
+  | 'tsx'
+  | 'css'
+  | 'svg'
+  | 'json';
 
 export const SANDBOX_RUNTIME_LABELS: Record<SandboxRuntime, string> = {
   javascript: 'JavaScript',
   typescript: 'TypeScript',
-  tsx: 'React (TSX)',
-  html: 'HTML / DOM',
+  html: 'HTML',
+  jsx: 'React JSX',
+  tsx: 'React TSX',
+  css: 'CSS',
+  svg: 'SVG',
   json: 'JSON',
 };
 
 export function resolveSandboxLanguage(
-  lang?: string | null,
-  code?: string
-): {
-  runtime: SandboxRuntime | 'unsupported';
-  supported: boolean;
-  originalLang: string;
-} {
-  const norm = String(lang || '').trim().toLowerCase();
-  if (!norm) {
-    const trimmed = String(code || '').trim();
-    if (/^<!doctype\s+html|^<html|^<svg/i.test(trimmed)) {
-      return { runtime: 'html', supported: true, originalLang: 'html' };
+  rawLang?: string,
+  sourceCode?: string
+): { runtime: SandboxRuntime | 'unsupported'; originalLang: string } {
+  const originalLang = String(rawLang || '').trim().toLowerCase();
+  const code = String(sourceCode || '').trim();
+
+  if (originalLang === 'js' || originalLang === 'javascript' || originalLang === 'mjs') {
+    return { runtime: 'javascript', originalLang };
+  }
+  if (originalLang === 'ts' || originalLang === 'typescript') {
+    return { runtime: 'typescript', originalLang };
+  }
+  if (originalLang === 'jsx' || originalLang === 'react') {
+    return { runtime: 'jsx', originalLang };
+  }
+  if (originalLang === 'tsx') {
+    return { runtime: 'tsx', originalLang };
+  }
+  if (originalLang === 'html' || originalLang === 'htm') {
+    return { runtime: 'html', originalLang };
+  }
+  if (originalLang === 'css' || originalLang === 'scss') {
+    return { runtime: 'css', originalLang };
+  }
+  if (originalLang === 'svg') {
+    return { runtime: 'svg', originalLang };
+  }
+  if (originalLang === 'json' || originalLang === 'jsonc') {
+    return { runtime: 'json', originalLang };
+  }
+
+  if (!originalLang && code) {
+    if (/^<!doctype\s+html|^<html[\s>]/i.test(code)) {
+      return { runtime: 'html', originalLang: 'html' };
     }
-    if (
-      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-      (trimmed.startsWith('[') && trimmed.endsWith(']'))
-    ) {
+    if (/^<svg[\s>]/i.test(code)) return { runtime: 'svg', originalLang: 'svg' };
+    if (/^[\[{]/.test(code)) {
       try {
-        JSON.parse(trimmed);
-        return { runtime: 'json', supported: true, originalLang: 'json' };
+        JSON.parse(code);
+        return { runtime: 'json', originalLang: 'json' };
       } catch {
-        // Fall through to javascript
+        // Not valid JSON
       }
     }
-    return { runtime: 'javascript', supported: true, originalLang: 'javascript' };
+    if (/export\s+default\s+function|return\s*\(\s*</.test(code)) {
+      return { runtime: 'tsx', originalLang: 'tsx' };
+    }
+    return { runtime: 'javascript', originalLang: 'javascript' };
   }
-  if (norm === 'js' || norm === 'javascript' || norm === 'mjs' || norm === 'cjs') {
-    return { runtime: 'javascript', supported: true, originalLang: norm };
-  }
-  if (norm === 'ts' || norm === 'typescript') {
-    return { runtime: 'typescript', supported: true, originalLang: norm };
-  }
-  if (norm === 'tsx' || norm === 'jsx' || norm === 'react') {
-    return { runtime: 'tsx', supported: true, originalLang: norm };
-  }
-  if (norm === 'html' || norm === 'htm' || norm === 'svg') {
-    return { runtime: 'html', supported: true, originalLang: norm };
-  }
-  if (norm === 'json' || norm === 'jsonc') {
-    return { runtime: 'json', supported: true, originalLang: norm };
-  }
-  return { runtime: 'unsupported', supported: false, originalLang: norm };
+
+  return { runtime: 'unsupported', originalLang };
 }

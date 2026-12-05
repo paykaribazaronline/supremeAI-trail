@@ -1,25 +1,28 @@
 /**
- * Lightweight structured logger safe across browser, Vite dev, and Node runtimes.
+ * বাংলা মন্তব্য: হালকা স্ট্রাকচার্ড লগার — প্রোডাকশনে debug লগ নীরব রাখে।
  */
-const isDev =
-  typeof import.meta !== 'undefined' &&
-  typeof (import.meta as { env?: { DEV?: boolean } }).env?.DEV === 'boolean'
-    ? Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV)
-    : typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production';
+const isDebugEnabled = (): boolean => {
+  try {
+    if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) return true;
+  } catch {
+    // Ignore
+  }
+  return typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production';
+};
 
 export const logger = {
-  debug(message: string, ...args: unknown[]): void {
-    if (isDev) {
-      console.debug(`[SupremeAI] ${message}`, ...args);
+  debug(...args: unknown[]): void {
+    if (isDebugEnabled()) {
+      console.debug('[SupremeAI]', ...args);
     }
   },
-  info(message: string, ...args: unknown[]): void {
-    console.info(`[SupremeAI] ${message}`, ...args);
+  info(...args: unknown[]): void {
+    console.info('[SupremeAI]', ...args);
   },
-  warn(message: string, ...args: unknown[]): void {
-    console.warn(`[SupremeAI] ${message}`, ...args);
+  warn(...args: unknown[]): void {
+    console.warn('[SupremeAI]', ...args);
   },
-  error(message: string, ...args: unknown[]): void {
-    console.error(`[SupremeAI] ${message}`, ...args);
+  error(...args: unknown[]): void {
+    console.error('[SupremeAI]', ...args);
   },
 };

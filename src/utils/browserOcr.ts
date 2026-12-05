@@ -1,17 +1,18 @@
 import type { ChatAttachment } from '../types';
-import { isBanglaAppLanguage } from './appLanguage';
 
 export interface OcrProgressUpdate {
   status: string;
   progress: number;
   currentImage: number;
   totalImages: number;
+  index?: number;
+  total?: number;
 }
 
-export interface BrowserOcrResult {
+export interface OcrExtractionResult {
   text: string;
   hasReadableText: boolean;
-  confidence: number;
+  imageCount: number;
 }
 
 export function normalizeExtractedOcrText(raw: string): string {
@@ -24,88 +25,79 @@ export function normalizeExtractedOcrText(raw: string): string {
 
 export function buildOcrExplanationPrompt(
   extractedText: string,
-  originalUserQuestion?: string | null,
-  lang: 'en' | 'bn' = 'en'
+  userPrompt?: string,
+  langOrFiles?: string | string[]
 ): string {
-  const cleanOcr = normalizeExtractedOcrText(extractedText);
-  const userQ = String(originalUserQuestion || '').trim();
-  if (isBanglaAppLanguage(lang)) {
-    return (
-      `নিচের লেখাটি ছবি থেকে ব্রাউজার OCR দিয়ে সংগ্রহ করা হয়েছে:\n\n` +
-      `"""\n${cleanOcr}\n"""\n\n` +
-      (userQ ? `ব্যবহারকারীর প্রশ্ন: ${userQ}\n` : '') +
-      `অনুগ্রহ করে লেখাটি পরিষ্কারভাবে ব্যাখ্যা ও সমাধান করুন।`
-    );
-  }
-  return (
-    `The following text was extracted from the attached image(s) via browser OCR:\n\n` +
-    `"""\n${cleanOcr}\n"""\n\n` +
-    (userQ ? `User question: ${userQ}\n` : '') +
-    `Please explain and answer based on this extracted text.`
-  );
+  const cleanText = normalizeExtractedOcrText(extractedText);
+  const label = Array.isArray(langOrFiles) && langOrFiles.length > 0
+    ? ` (${langOrFiles.join(', ')})`
+    : '';
+  const question = String(userPrompt || '').trim();
+  if (!cleanText) return question;
+  const fallbackInstruction =
+    typeof langOrFiles === 'string' && langOrFiles.startsWith('bn')
+      ? 'সংযুক্ত ছবি থেকে উদ্ধার করা টেক্সটটি বিশ্লেষণ করে ব্যাখ্যা করো।'
+      : 'Analyze and explain the extracted text from the attached image.';
+  return [
+    question || fallbackInstruction,
+    '',
+    `[OCR Extracted Text${label}]`,
+    cleanText,
+  ].join('\n');
 }
 
+/**
+ * বাংলা মন্তব্য: ব্রাউজার-সাইড OCR (Tesseract.js ডায়নামিক লোড) — ব্যর্থ হলে নিরাপদে খালি ফলাফল রিটার্ন করে।
+ */
 export async function extractTextFromImages(
-  images: ChatAttachment[],
+  attachments: ReadonlyArray<ChatAttachment>,
   onProgress?: (update: OcrProgressUpdate) => void
-): Promise<BrowserOcrResult> {
-  if (!images.length) {
-    return { text: '', hasReadableText: false, confidence: 0 };
+): Promise<OcrExtractionResult> {
+  const images = attachments.filter(
+    (att) => typeof att?.mimeType === 'string' && att.mimeType.toLowerCase().startsWith('image/')
+  );
+  if (images.length === 0) {
+    return { text: '', hasReadableText: false, imageCount: 0 };
   }
 
-  const { createWorker } = await import('tesseract.js');
-  const totalImages = images.length;
-  const collected: string[] = [];
-  let confidenceSum = 0;
-
-  for (let i = 0; i < totalImages; i += 1) {
-    const img = images[i];
-    onProgress?.({
-      status: 'recognizing',
-      progress: Math.round((i / totalImages) * 100),
-      currentImage: i + 1,
-      totalImages,
-    });
-
-    const worker = await createWorker('eng+ben', undefined, {
-      logger: (m: { status?: string; progress?: number }) => {
-        if (typeof m.progress === 'number') {
-          const overall = Math.round(((i + m.progress) / totalImages) * 100);
+  try {
+    const tesseract = await import('tesseract.js');
+    const results: string[] = [];
+    for (let i = 0; i < images.length; i += 1) {
+      const att = images[i];
+      const src = att.data.startsWith('data:')
+        ? att.data
+        : `data:${att.mimeType};base64,${att.data}`;
+      onProgress?.({
+        index: i,
+        total: images.length,
+        currentImage: i + 1,
+        totalImages: images.length,
+        status: 'recognizing',
+        progress: 0,
+      });
+      const res = await tesseract.recognize(src, 'eng+ben', {
+        logger: (m: { status?: string; progress?: number }) => {
           onProgress?.({
-            status: m.status || 'recognizing',
-            progress: Math.min(99, Math.max(5, overall)),
+            index: i,
+            total: images.length,
             currentImage: i + 1,
-            totalImages,
+            totalImages: images.length,
+            status: m.status || 'recognizing',
+            progress: typeof m.progress === 'number' ? Math.round(m.progress * 100) : 0,
           });
-        }
-      },
-    });
-    try {
-      const src = img.data.startsWith('data:')
-        ? img.data
-        : `data:${img.mimeType || 'image/png'};base64,${img.data}`;
-      const res = await worker.recognize(src);
-      const clean = normalizeExtractedOcrText(res.data?.text || '');
-      if (clean) {
-        collected.push(totalImages > 1 ? `[Image ${i + 1}: ${img.name}]\n${clean}` : clean);
-      }
-      confidenceSum += Number(res.data?.confidence) || 0;
-    } finally {
-      await worker.terminate();
+        },
+      });
+      const text = normalizeExtractedOcrText(res?.data?.text || '');
+      if (text) results.push(text);
     }
+    const combined = normalizeExtractedOcrText(results.join('\n\n'));
+    return {
+      text: combined,
+      hasReadableText: combined.length > 0,
+      imageCount: images.length,
+    };
+  } catch {
+    return { text: '', hasReadableText: false, imageCount: images.length };
   }
-
-  onProgress?.({
-    status: 'done',
-    progress: 100,
-    currentImage: totalImages,
-    totalImages,
-  });
-
-  const merged = normalizeExtractedOcrText(collected.join('\n\n'));
-  return {
-    text: merged,
-    hasReadableText: merged.length >= 2,
-    confidence: Math.round(confidenceSum / totalImages),
-  };
 }

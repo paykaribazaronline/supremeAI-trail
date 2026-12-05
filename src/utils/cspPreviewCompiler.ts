@@ -1,62 +1,82 @@
 import { transform } from 'sucrase';
-import { secureRandomToken } from './secureRandom';
 
-export type PreviewTranspileLang = 'js' | 'jsx' | 'ts' | 'tsx';
+export function sanitizeCspNonce(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  return /^[A-Za-z0-9+/=_-]{8,128}$/.test(cleaned) ? cleaned : '';
+}
 
-export type PreviewTranspileResult =
-  | { ok: true; code: string; error?: undefined }
-  | { ok: false; code: string; error: string };
-
-/**
- * Transpiles JSX/TSX/TypeScript source into browser-executable JS using Sucrase.
- */
-export function transpileForPreview(
-  source: string,
-  lang: PreviewTranspileLang | string = 'tsx'
-): PreviewTranspileResult {
-  const norm = String(lang || 'tsx').toLowerCase();
-  const transforms: Array<'typescript' | 'jsx'> = [];
-  if (norm === 'ts' || norm === 'tsx' || norm === 'typescript') {
-    transforms.push('typescript');
+export function getDocumentCspNonce(): string {
+  if (typeof document === 'undefined') return '';
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"]');
+  if (meta?.content) {
+    const clean = sanitizeCspNonce(meta.content);
+    if (clean) return clean;
   }
-  if (norm === 'jsx' || norm === 'tsx' || norm === 'react') {
-    transforms.push('jsx');
+  const scriptWithNonce = document.querySelector<HTMLScriptElement>('script[nonce]');
+  if (scriptWithNonce) {
+    const val = scriptWithNonce.nonce || scriptWithNonce.getAttribute('nonce') || '';
+    return sanitizeCspNonce(val);
   }
-  if (transforms.length === 0) {
-    return { ok: true, code: source };
-  }
+  return '';
+}
 
+export function formatCspNonceAttr(nonce?: string): string {
+  const safe = sanitizeCspNonce(nonce);
+  return safe ? ` nonce="${safe}"` : '';
+}
+
+export function injectCspNonceIntoHtmlTags(html: string, nonce?: string): string {
+  const safe = sanitizeCspNonce(nonce);
+  if (!safe || !html) return html;
+  return html.replace(/<(script|style)(\s[^>]*?)?>/gi, (match, tag: string, attrs = '') => {
+    if (/\bnonce\s*=/i.test(attrs)) return match;
+    return `<${tag} nonce="${safe}"${attrs}>`;
+  });
+}
+
+export function applyRuntimeCspNonceToHtml(html: string): string {
+  const nonce = getDocumentCspNonce();
+  return nonce ? injectCspNonceIntoHtmlTags(html, nonce) : html;
+}
+
+export function validateJavaScriptSyntax(code: string): { ok: true } | { ok: false; error: string } {
   try {
-    const out = transform(source, {
-      transforms,
-      jsxRuntime: 'classic',
-      jsxPragma: 'React.createElement',
-      jsxFragmentPragma: 'React.Fragment',
-      disableESTransforms: true,
-    });
-    return { ok: true, code: out.code };
+    // Use sucrase transform as syntax validation without eval
+    transform(code, { transforms: ['typescript', 'jsx'] });
+    return { ok: true };
   } catch (err) {
     return {
       ok: false,
-      code: source,
-      error: err instanceof Error ? err.message : String(err),
+      error: err instanceof Error ? err.message : 'Syntax validation failed.',
     };
   }
 }
 
-/**
- * Injects a per-render CSP nonce onto inline <script> tags and CSP meta tag if present.
- */
-export function applyRuntimeCspNonceToHtml(html: string): string {
-  const raw = String(html || '');
-  if (!raw) return '';
-  const nonce = secureRandomToken(24);
-  const withScriptNonces = raw.replace(
-    /<script(?![^>]*\bnonce=)([^>]*)>/gi,
-    `<script nonce="${nonce}"$1>`
-  );
-  if (withScriptNonces.includes('__SUPREMEAI_CSP_NONCE__')) {
-    return withScriptNonces.replaceAll('__SUPREMEAI_CSP_NONCE__', nonce);
+export function transpileForPreview(
+  source: string,
+  lang: 'js' | 'jsx' | 'ts' | 'tsx' = 'tsx'
+): { ok: true; code: string } | { ok: false; code: string; error: string } {
+  try {
+    const transforms: Array<'typescript' | 'jsx'> =
+      lang === 'tsx'
+        ? ['typescript', 'jsx']
+        : lang === 'ts'
+          ? ['typescript']
+          : lang === 'jsx'
+            ? ['jsx']
+            : [];
+    const result = transform(String(source || ''), {
+      transforms,
+      jsxRuntime: 'classic',
+      production: true,
+    });
+    return { ok: true, code: result.code };
+  } catch (err) {
+    return {
+      ok: false,
+      code: source,
+      error: err instanceof Error ? err.message : 'Preview transpilation failed.',
+    };
   }
-  return withScriptNonces;
 }

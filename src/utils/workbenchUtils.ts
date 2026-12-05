@@ -1,8 +1,8 @@
 import type { WorkbenchRunSettings } from '../types';
 
 export const DEFAULT_WORKBENCH_RUN_SETTINGS: WorkbenchRunSettings = {
-  thinkingLevel: 'MEDIUM',
-  enableSearchGrounding: true,
+  thinkingLevel: 'medium',
+  enableSearchGrounding: false,
   responseMimeType: 'text/plain',
   jsonSchemaText: '',
   agentLoopEnabled: false,
@@ -11,28 +11,26 @@ export const DEFAULT_WORKBENCH_RUN_SETTINGS: WorkbenchRunSettings = {
   searchMode: 'auto',
 };
 
-const TEXT_EXTENSIONS = new Set([
+const TEXT_READABLE_EXTENSIONS = new Set([
   '.txt',
   '.md',
   '.markdown',
   '.json',
   '.jsonl',
-  '.csv',
-  '.tsv',
-  '.xml',
   '.yaml',
   '.yml',
   '.toml',
-  '.ini',
-  '.env',
+  '.xml',
+  '.csv',
+  '.tsv',
   '.html',
   '.htm',
   '.css',
   '.scss',
   '.js',
+  '.jsx',
   '.mjs',
   '.cjs',
-  '.jsx',
   '.ts',
   '.tsx',
   '.py',
@@ -45,15 +43,17 @@ const TEXT_EXTENSIONS = new Set([
   '.h',
   '.hpp',
   '.cs',
-  '.rb',
   '.php',
+  '.rb',
   '.sh',
   '.bash',
   '.zsh',
   '.sql',
-  '.graphql',
-  '.svg',
+  '.env',
+  '.ini',
+  '.cfg',
   '.log',
+  '.svg',
 ]);
 
 export function isTextReadableMimeOrFilename(mimeType?: string, filename?: string): boolean {
@@ -62,63 +62,65 @@ export function isTextReadableMimeOrFilename(mimeType?: string, filename?: strin
     mime.startsWith('text/') ||
     mime.includes('json') ||
     mime.includes('xml') ||
+    mime.includes('yaml') ||
     mime.includes('javascript') ||
     mime.includes('typescript') ||
-    mime.includes('yaml') ||
     mime.includes('csv')
   ) {
     return true;
   }
   const name = String(filename || '').toLowerCase();
   const dot = name.lastIndexOf('.');
-  if (dot >= 0 && TEXT_EXTENSIONS.has(name.slice(dot))) {
+  if (dot >= 0 && TEXT_READABLE_EXTENSIONS.has(name.slice(dot))) {
     return true;
   }
   return false;
 }
 
-export function decodeBase64AttachmentText(data?: string, maxChars = 18_000): string {
-  const raw = String(data || '').trim();
+export function decodeBase64AttachmentText(dataUrlOrBase64: string, maxChars = 20_000): string {
+  const raw = String(dataUrlOrBase64 || '').trim();
   if (!raw) return '';
-  const payload = raw.includes(',') && raw.startsWith('data:') ? raw.slice(raw.indexOf(',') + 1) : raw;
-
+  const commaIdx = raw.indexOf(',');
+  const b64 = raw.startsWith('data:') && commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
   try {
-    let decoded = '';
+    let decoded: string;
     if (typeof Buffer !== 'undefined') {
-      decoded = Buffer.from(payload, 'base64').toString('utf8');
+      decoded = Buffer.from(b64, 'base64').toString('utf8');
     } else if (typeof atob === 'function') {
-      const bin = atob(payload);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
       decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    } else {
+      return '';
     }
-    const cleaned = decoded.split('\u0000').join('').trim();
-    if (maxChars > 0 && cleaned.length > maxChars) {
-      return `${cleaned.slice(0, maxChars)}\n...[truncated]`;
-    }
-    return cleaned;
+    return decoded.length > maxChars ? `${decoded.slice(0, maxChars)}\n... [truncated]` : decoded;
   } catch {
     return '';
   }
 }
 
-export function validateJsonSchemaInput(text: string): {
+export function validateJsonSchemaInput(rawSchema: string): {
   valid: boolean;
   parsed?: Record<string, unknown>;
   error?: string;
 } {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return { valid: true };
+  const trimmed = String(rawSchema || '').trim();
+  if (!trimmed) {
+    return { valid: true };
+  }
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
+    const parsed: unknown = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { valid: false, error: 'JSON schema must be a JSON object.' };
+      return { valid: false, error: 'JSON Schema must be a JSON object.' };
     }
     return { valid: true, parsed: parsed as Record<string, unknown> };
   } catch (err) {
     return {
       valid: false,
-      error: err instanceof Error ? err.message : 'Invalid JSON schema.',
+      error: err instanceof Error ? err.message : 'Invalid JSON Schema syntax.',
     };
   }
 }

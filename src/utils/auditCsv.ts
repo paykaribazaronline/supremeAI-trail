@@ -1,41 +1,41 @@
-import { SystemAuditRecord } from '../types';
+import type { SystemAuditRecord } from '../types';
 
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
-
+/**
+ * বাংলা মন্তব্য: CSV সেল এস্কেপ ও স্প্রেডশিট ফর্মুলা-ইনজেকশন প্রশমন (OWASP CSV Injection)।
+ */
 export function escapeCsvCell(value: unknown): string {
-  const raw = value == null ? '' : String(value);
-  const safe = FORMULA_TRIGGER_RE.test(raw) ? `'${raw}` : raw;
-  const escaped = safe.replace(/"/g, '""');
-  return `"${escaped}"`;
+  if (value === null || value === undefined) return '""';
+  let str = String(value);
+  if (/^[=+\-@]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
-export const AUDIT_CSV_HEADERS = [
-  'ID',
-  'Timestamp',
-  'Actor',
-  'Action',
-  'Target Resource',
-  'Event Details',
-  'IP Origin',
-] as const;
-
-export function buildAuditCsvContent(records: SystemAuditRecord[]): string {
-  const headerRow = AUDIT_CSV_HEADERS.map((h) => escapeCsvCell(h)).join(',');
-  const dataRows = records.map((rec) =>
-    [rec.id, rec.timestamp, rec.actor, rec.action, rec.resource, rec.details, rec.ipAddress]
-      .map((cell) => escapeCsvCell(cell))
-      .join(',')
-  );
-
-  return `\uFEFF${[headerRow, ...dataRows].join('\r\n')}`;
+export function buildAuditCsvContent(records: ReadonlyArray<SystemAuditRecord>): string {
+  const headers = [
+    'ID',
+    'Timestamp',
+    'Actor',
+    'Action',
+    'Target Resource',
+    'Event Details',
+    'IP Origin',
+  ];
+  const rows = [
+    headers.map(escapeCsvCell).join(','),
+    ...records.map((r) =>
+      [r.id, r.timestamp, r.actor, r.action, r.resource, r.details, r.ipAddress]
+        .map(escapeCsvCell)
+        .join(',')
+    ),
+  ];
+  return `\uFEFF${rows.join('\r\n')}`;
 }
 
-export function buildAuditCsvFilename(
-  date: Date = new Date(),
-  isFiltered: boolean = false
-): string {
-  const isoDate = date.toISOString().slice(0, 10);
-  return isFiltered
-    ? `supremeai_audit_logs_filtered_${isoDate}.csv`
-    : `supremeai_audit_logs_${isoDate}.csv`;
+export function buildAuditCsvFilename(date: Date = new Date(), filtered = false): string {
+  const iso = date.toISOString().slice(0, 10);
+  return filtered
+    ? `supremeai_audit_logs_filtered_${iso}.csv`
+    : `supremeai_audit_logs_${iso}.csv`;
 }

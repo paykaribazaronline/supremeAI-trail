@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react';
+import type { AppLanguage } from '../types';
 import { EN_DICT, type TranslationKeys } from '../locales/en';
 import { BN_DICT } from '../locales/bn';
-import type { AppLanguage } from '../types';
+import {
+  APP_LANGUAGE_OPTIONS,
+  isBanglaAppLanguage,
+  normalizeSupportedLanguage,
+} from './appLanguage';
 import { useAppPreferencesStore } from '../stores/useAppPreferencesStore';
-import { isBanglaAppLanguage, normalizeSupportedLanguage } from './appLanguage';
 import { resolveApiUrl } from '../config/env';
+import { nativeOrBrowserFetch } from '../bridge/platform';
+import { safeStorage } from './safeStorage';
+
+export { APP_LANGUAGE_OPTIONS, EN_DICT };
+export type { TranslationKeys };
 
 export type TranslationDict = Record<TranslationKeys, string>;
-
-export { EN_DICT, type TranslationKeys };
-export { APP_LANGUAGE_OPTIONS } from './appLanguage';
-
 export type DictionaryStatus = 'ready' | 'loading' | 'partial' | 'unsaved' | 'unavailable';
 
 export const TRANSLATIONS: Record<string, TranslationDict> = {
@@ -18,112 +23,148 @@ export const TRANSLATIONS: Record<string, TranslationDict> = {
   bn: BN_DICT,
 };
 
-const dynamicDictCache = new Map<string, TranslationDict>();
-const statusByLang = new Map<string, DictionaryStatus>();
+const DICT_CACHE_PREFIX = 'supremeai_i18n_dict_v1_';
+const statusMap = new Map<string, DictionaryStatus>([
+  ['en', 'ready'],
+  ['bn', 'ready'],
+]);
 const listeners = new Set<() => void>();
+const inflightLoads = new Map<string, Promise<TranslationDict>>();
 
 function notifyListeners(): void {
-  listeners.forEach((fn) => fn());
+  for (const listener of listeners) {
+    listener();
+  }
 }
 
-export function getTranslation(language?: AppLanguage | string | null): TranslationDict {
-  const code = normalizeSupportedLanguage(language || 'en');
-  if (code === 'en') return EN_DICT;
-  if (isBanglaAppLanguage(code)) {
-    return dynamicDictCache.get(code) || BN_DICT;
+function hydrateCachedDict(lang: string): TranslationDict | null {
+  try {
+    const raw = safeStorage.getItem(`${DICT_CACHE_PREFIX}${lang}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (parsed && typeof parsed === 'object') {
+      const merged: TranslationDict = { ...EN_DICT, ...parsed };
+      TRANSLATIONS[lang] = merged;
+      return merged;
+    }
+  } catch {
+    // Ignore corrupt cache entries
   }
-  return dynamicDictCache.get(code) || EN_DICT;
+  return null;
 }
 
-export async function loadLanguageDictionary(language: AppLanguage | string): Promise<DictionaryStatus> {
-  const code = normalizeSupportedLanguage(language);
-  if (Object.prototype.hasOwnProperty.call(TRANSLATIONS, code)) {
-    statusByLang.set(code, 'ready');
-    notifyListeners();
-    return 'ready';
+export function getTranslation(lang: AppLanguage | string = 'en'): TranslationDict {
+  const normalized = normalizeSupportedLanguage(lang);
+  if (TRANSLATIONS[normalized]) {
+    return TRANSLATIONS[normalized];
   }
-  if (dynamicDictCache.has(code) && statusByLang.get(code) === 'ready') {
-    return 'ready';
+  const cached = hydrateCachedDict(normalized);
+  if (cached) return cached;
+  if (isBanglaAppLanguage(normalized)) {
+    return BN_DICT;
   }
+  return EN_DICT;
+}
 
-  statusByLang.set(code, 'loading');
+export async function loadLanguageDictionary(lang: AppLanguage | string): Promise<TranslationDict> {
+  const normalized = normalizeSupportedLanguage(lang);
+  if (normalized === 'en') {
+    statusMap.set('en', 'ready');
+    return EN_DICT;
+  }
+  if (TRANSLATIONS[normalized] && statusMap.get(normalized) === 'ready') {
+    return TRANSLATIONS[normalized];
+  }
+  const existing = inflightLoads.get(normalized);
+  if (existing) return existing;
+
+  statusMap.set(normalized, 'loading');
   notifyListeners();
 
-  try {
-    const res = await fetch(resolveApiUrl(`/api/i18n/${encodeURIComponent(code)}`), {
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) {
-      const next: DictionaryStatus = isBanglaAppLanguage(code) ? 'ready' : 'unavailable';
-      statusByLang.set(code, next);
+  const task = (async (): Promise<TranslationDict> => {
+    try {
+      const res = await nativeOrBrowserFetch(
+        resolveApiUrl(`/api/i18n/${encodeURIComponent(normalized)}`),
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      if (!res.ok) {
+        statusMap.set(normalized, isBanglaAppLanguage(normalized) ? 'partial' : 'unavailable');
+        notifyListeners();
+        return getTranslation(normalized);
+      }
+      const data = (await res.json()) as {
+        translations?: Record<string, string>;
+        source?: string;
+      };
+      if (data?.translations && typeof data.translations === 'object') {
+        const base = isBanglaAppLanguage(normalized) ? BN_DICT : EN_DICT;
+        const merged: TranslationDict = { ...base, ...data.translations };
+        TRANSLATIONS[normalized] = merged;
+        try {
+          safeStorage.setItem(`${DICT_CACHE_PREFIX}${normalized}`, JSON.stringify(data.translations));
+        } catch {
+          // Ignore quota error
+        }
+        statusMap.set(
+          normalized,
+          data.source === 'fallback-en'
+            ? 'unavailable'
+            : data.source === 'database' || data.source === 'builtin'
+              ? 'ready'
+              : 'unsaved'
+        );
+        notifyListeners();
+        return merged;
+      }
+      statusMap.set(normalized, 'unavailable');
       notifyListeners();
-      return next;
+      return getTranslation(normalized);
+    } catch {
+      statusMap.set(normalized, isBanglaAppLanguage(normalized) ? 'partial' : 'unavailable');
+      notifyListeners();
+      return getTranslation(normalized);
+    } finally {
+      inflightLoads.delete(normalized);
     }
-    const payload = (await res.json().catch(() => null)) as {
-      translations?: Record<string, string>;
-      status?: string;
-    } | null;
+  })();
 
-    if (payload?.translations && typeof payload.translations === 'object') {
-      const base = isBanglaAppLanguage(code) ? BN_DICT : EN_DICT;
-      const merged = { ...base, ...payload.translations } as TranslationDict;
-      dynamicDictCache.set(code, merged);
-      const status: DictionaryStatus =
-        payload.status === 'partial' || payload.status === 'unsaved'
-          ? payload.status
-          : 'ready';
-      statusByLang.set(code, status);
-      notifyListeners();
-      return status;
-    }
-    const fallbackStatus: DictionaryStatus = isBanglaAppLanguage(code) ? 'ready' : 'unavailable';
-    statusByLang.set(code, fallbackStatus);
-    notifyListeners();
-    return fallbackStatus;
-  } catch {
-    const fallbackStatus: DictionaryStatus = isBanglaAppLanguage(code) ? 'ready' : 'unavailable';
-    statusByLang.set(code, fallbackStatus);
-    notifyListeners();
-    return fallbackStatus;
-  }
+  inflightLoads.set(normalized, task);
+  return task;
 }
 
 export function useI18n(): {
   lang: AppLanguage;
-  language: AppLanguage;
   t: TranslationDict;
   dictionaryStatus: DictionaryStatus;
 } {
-  const language = useAppPreferencesStore((s) => s.language);
+  const lang = useAppPreferencesStore((s) => s.language);
   const [, setVersion] = useState(0);
 
   useEffect(() => {
-    const onUpdate = () => setVersion((v) => v + 1);
-    listeners.add(onUpdate);
+    const bump = () => setVersion((v) => v + 1);
+    listeners.add(bump);
     return () => {
-      listeners.delete(onUpdate);
+      listeners.delete(bump);
     };
   }, []);
 
   useEffect(() => {
-    const norm = normalizeSupportedLanguage(language);
-    if (!Object.prototype.hasOwnProperty.call(TRANSLATIONS, norm) && !statusByLang.has(norm)) {
-      void loadLanguageDictionary(norm);
+    const normalized = normalizeSupportedLanguage(lang);
+    if (normalized !== 'en' && !TRANSLATIONS[normalized]) {
+      void loadLanguageDictionary(normalized);
     }
-  }, [language]);
+  }, [lang]);
 
-  const norm = normalizeSupportedLanguage(language);
-  const dictionaryStatus: DictionaryStatus = Object.prototype.hasOwnProperty.call(
-    TRANSLATIONS,
-    norm
-  )
-    ? 'ready'
-    : statusByLang.get(norm) || 'ready';
+  const normalized = normalizeSupportedLanguage(lang);
+  const dictionaryStatus: DictionaryStatus =
+    statusMap.get(normalized) ?? (TRANSLATIONS[normalized] ? 'ready' : 'ready');
 
   return {
-    lang: norm,
-    language: norm,
-    t: getTranslation(norm),
+    lang: normalized,
+    t: getTranslation(normalized),
     dictionaryStatus,
   };
 }

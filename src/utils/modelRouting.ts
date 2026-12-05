@@ -1,15 +1,12 @@
-import type { UserRole } from '../types';
-
 /**
- * Auto model routing is always enabled for standard users; admins may opt out
- * via saved preference when testing specific models.
+ * বাংলা মন্তব্য: সাধারণ ইউজারদের জন্য অটো মডেল রাউটিং সবসময় চালু; অ্যাডমিন চাইলে ম্যানুয়াল করতে পারেন।
  */
 export function isAutoModelRoutingActive(
-  savedAutoRouting: boolean | undefined,
-  currentRole?: UserRole | string
+  savedPreference: boolean | undefined,
+  currentRole: string | undefined
 ): boolean {
   if (currentRole === 'admin') {
-    return savedAutoRouting !== false;
+    return savedPreference !== false;
   }
   return true;
 }

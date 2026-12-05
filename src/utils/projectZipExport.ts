@@ -11,11 +11,7 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/**
- * Builds a minimal uncompressed (STORE) standard ZIP archive in pure TypeScript
- * without external dependencies and triggers a browser file download.
- */
-export function buildProjectZipBlob(files: VirtualProjectFile[]): Blob {
+function buildStoredZipBlob(files: ReadonlyArray<{ path: string; content: string }>): Blob {
   const encoder = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
@@ -24,8 +20,8 @@ export function buildProjectZipBlob(files: VirtualProjectFile[]): Blob {
   for (const file of files) {
     const cleanPath = String(file.path || 'file.txt').replace(/^\/+/, '');
     const nameBytes = encoder.encode(cleanPath);
-    const dataBytes = encoder.encode(String(file.content ?? ''));
-    const crc = crc32(dataBytes);
+    const dataBytes = encoder.encode(file.content ?? '');
+    const checksum = crc32(dataBytes);
 
     const localHeader = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(localHeader.buffer);
@@ -33,13 +29,11 @@ export function buildProjectZipBlob(files: VirtualProjectFile[]): Blob {
     lv.setUint16(4, 20, true);
     lv.setUint16(6, 0x0800, true);
     lv.setUint16(8, 0, true);
-    lv.setUint32(14, crc, true);
+    lv.setUint32(14, checksum, true);
     lv.setUint32(18, dataBytes.length, true);
     lv.setUint32(22, dataBytes.length, true);
     lv.setUint16(26, nameBytes.length, true);
     localHeader.set(nameBytes, 30);
-
-    localParts.push(localHeader, dataBytes);
 
     const centralHeader = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(centralHeader.buffer);
@@ -48,13 +42,14 @@ export function buildProjectZipBlob(files: VirtualProjectFile[]): Blob {
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true);
     cv.setUint16(10, 0, true);
-    cv.setUint32(16, crc, true);
+    cv.setUint32(16, checksum, true);
     cv.setUint32(20, dataBytes.length, true);
     cv.setUint32(24, dataBytes.length, true);
     cv.setUint16(28, nameBytes.length, true);
     cv.setUint32(42, offset, true);
     centralHeader.set(nameBytes, 46);
 
+    localParts.push(localHeader, dataBytes);
     centralParts.push(centralHeader);
     offset += localHeader.length + dataBytes.length;
   }
@@ -68,25 +63,38 @@ export function buildProjectZipBlob(files: VirtualProjectFile[]): Blob {
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
 
-  return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], {
-    type: 'application/zip',
-  });
+  const blobParts: BlobPart[] = [...localParts, ...centralParts, eocd].map(
+    (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer
+  );
+  return new Blob(blobParts, { type: 'application/zip' });
 }
 
-export function downloadProjectZip(projectTitle: string, files: VirtualProjectFile[]): void {
-  if (!files || files.length === 0 || typeof document === 'undefined') return;
-  const safeName =
-    String(projectTitle || 'supremeai-project')
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'supremeai-project';
-  const blob = buildProjectZipBlob(files);
+/**
+ * বাংলা মন্তব্য: জিরো-ডিপেন্ডেন্সি ZIP এক্সপোর্ট — ব্রাউজার থেকেই ভার্চুয়াল প্রজেক্ট ডাউনলোড করে।
+ */
+export function downloadProjectZip(
+  titleOrFiles: string | ReadonlyArray<Pick<VirtualProjectFile, 'path' | 'content'>>,
+  filesOrTitle?: ReadonlyArray<Pick<VirtualProjectFile, 'path' | 'content'>> | string
+): void {
+  const files = Array.isArray(titleOrFiles)
+    ? titleOrFiles
+    : Array.isArray(filesOrTitle)
+      ? filesOrTitle
+      : [];
+  const archiveName =
+    typeof titleOrFiles === 'string'
+      ? titleOrFiles || 'supremeai-project'
+      : typeof filesOrTitle === 'string'
+        ? filesOrTitle
+        : 'supremeai-project';
+  if (typeof document === 'undefined' || files.length === 0) return;
+  const blob = buildStoredZipBlob(files);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${safeName}.zip`;
+  a.download = archiveName.endsWith('.zip') ? archiveName : `${archiveName}.zip`;
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }

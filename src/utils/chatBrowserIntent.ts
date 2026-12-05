@@ -1,114 +1,150 @@
-import type { BrowserNavigationMetadata } from '../types';
-import { isBanglaAppLanguage } from './appLanguage';
-
 export interface BrowserNavigationIntent {
   url: string;
-  hostname: string;
-  rawMatch: string;
+  rawTarget: string;
+  action: 'open' | 'read' | 'search';
 }
 
 export interface BrowserSnapshotLike {
-  status?: string;
-  url?: string;
-  title?: string;
-  statusCode?: number | null;
-  textPreview?: string;
-  error?: string | null;
-  isAuthWalled?: boolean;
+  status: 'idle' | 'loading' | 'loaded' | 'error';
+  url: string;
+  title: string;
+  statusCode: number | null;
+  textPreview: string;
+  error: string | null;
 }
 
-const EXPLICIT_URL_RE = /\bhttps?:\/\/[^\s<>"')]+/i;
-const NAV_VERB_DOMAIN_RE =
-  /\b(?:open|visit|browse|go\s+to|load|check|navigate\s+to|fetch|read)\s+(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>"')]*)?)/i;
+const KNOWN_SITES: Record<string, string> = {
+  google: 'https://www.google.com',
+  youtube: 'https://www.youtube.com',
+  github: 'https://github.com',
+  gmail: 'https://mail.google.com',
+  wikipedia: 'https://en.wikipedia.org',
+  facebook: 'https://www.facebook.com',
+  reddit: 'https://www.reddit.com',
+};
 
-export function detectBrowserNavigationIntent(promptText: string): BrowserNavigationIntent | null {
-  const text = String(promptText || '').trim();
-  if (!text) return null;
-
-  let raw = '';
-  const explicit = text.match(EXPLICIT_URL_RE);
-  if (explicit) {
-    raw = explicit[0].replace(/[.,;:!?]+$/, '');
-  } else {
-    const verbMatch = text.match(NAV_VERB_DOMAIN_RE);
-    if (verbMatch?.[1]) {
-      raw = verbMatch[1].replace(/[.,;:!?]+$/, '');
-    }
-  }
+export function detectBrowserNavigationIntent(text: string): BrowserNavigationIntent | null {
+  const raw = String(text || '').trim();
   if (!raw) return null;
 
-  const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  try {
-    const parsed = new URL(normalized);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const urlMatch = raw.match(/\b(https?:\/\/[^\s"'<>]+)\b/i);
+  const hasNavVerb =
+    /\b(open|visit|browse|go to|navigate|load|fetch|scrape|read|check|summarize|খোলো|ওপেন|দেখো|ভিজিট)\b/i.test(
+      raw
+    );
+  if (urlMatch && hasNavVerb) {
     return {
-      url: parsed.toString(),
-      hostname: parsed.hostname,
-      rawMatch: raw,
+      url: urlMatch[1].replace(/[.,;!?)]+$/, ''),
+      rawTarget: urlMatch[1],
+      action: /\b(read|summarize|check|scrape|fetch)\b/i.test(raw) ? 'read' : 'open',
     };
-  } catch {
-    return null;
   }
+
+  const siteMatch = raw.match(
+    /\b(?:open|visit|go to|browse|navigate to)\s+(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z]{2,})+(?:\/\S*)?)\b/i
+  );
+  if (siteMatch) {
+    const target = siteMatch[1].replace(/[.,;!?)]+$/, '');
+    return {
+      url: /^https?:\/\//i.test(target) ? target : `https://${target}`,
+      rawTarget: target,
+      action: 'open',
+    };
+  }
+
+  const shortcutMatch = raw.match(
+    /\b(?:open|visit|go to|launch)\s+(google|youtube|github|gmail|wikipedia|facebook|reddit)\b/i
+  );
+  if (shortcutMatch) {
+    const key = shortcutMatch[1].toLowerCase();
+    return {
+      url: KNOWN_SITES[key],
+      rawTarget: shortcutMatch[1],
+      action: 'open',
+    };
+  }
+
+  return null;
 }
 
 export function buildBrowserSystemContext(
   intent: BrowserNavigationIntent,
-  snapshot?: BrowserSnapshotLike | null
+  snapshot: BrowserSnapshotLike | null
 ): string {
-  const lines = [
-    `[WORKSPACE BROWSER CONTEXT]`,
-    `Target URL: ${snapshot?.url || intent.url}`,
-    `Hostname: ${intent.hostname}`,
-  ];
-  if (snapshot?.title) lines.push(`Page Title: ${snapshot.title}`);
-  if (typeof snapshot?.statusCode === 'number') lines.push(`HTTP Status: ${snapshot.statusCode}`);
-  if (snapshot?.error) lines.push(`Proxy Error: ${snapshot.error}`);
-  if (snapshot?.textPreview) {
-    lines.push(`Extracted Page Text Preview:\n${snapshot.textPreview.slice(0, 4000)}`);
+  if (!snapshot) {
+    return `[WORKSPACE BROWSER CONTEXT]\nTarget URL: ${intent.url}\nStatus: Navigation initiated in Workspace Browser tab.`;
   }
-  lines.push(
-    'Use the workspace browser snapshot above to help the user. Do not falsely claim you lack browser access when the workspace browser already opened the page.'
-  );
-  return lines.join('\n');
+  if (snapshot.status === 'loaded') {
+    return [
+      '[WORKSPACE BROWSER CONTEXT — LIVE PAGE LOADED]',
+      `URL: ${snapshot.url || intent.url}`,
+      `Title: ${snapshot.title || '(untitled)'}`,
+      `HTTP Status: ${snapshot.statusCode ?? 200}`,
+      'Visible Page Excerpt:',
+      (snapshot.textPreview || '').slice(0, 4000),
+      'Answer directly using the loaded page excerpt above. Do NOT claim you cannot browse websites.',
+    ].join('\n');
+  }
+  return [
+    '[WORKSPACE BROWSER CONTEXT]',
+    `Target URL: ${snapshot.url || intent.url}`,
+    `Status: ${snapshot.status}`,
+    ...(snapshot.error ? [`Error: ${snapshot.error}`] : []),
+  ].join('\n');
 }
 
-const REFUSAL_RE =
-  /\b(i\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:open|browse|access|visit|load)\s+(?:websites?|urls?|links?|pages?|the\s+internet)|i\s+don't\s+have\s+(?:internet|browser)\s+access)\b/i;
+export function buildGroundedBrowserMessage(
+  intent: BrowserNavigationIntent,
+  snapshot: BrowserSnapshotLike | null,
+  language: 'en' | 'bn' = 'en'
+): string {
+  const url = snapshot?.url || intent.url;
+  const title = snapshot?.title || url;
+  if (snapshot?.status === 'loaded') {
+    const preview = (snapshot.textPreview || '').trim().slice(0, 600);
+    if (language.startsWith('bn')) {
+      return `**${title}** (${url}) ব্রাউজারে খোলা হয়েছে।\n\n${preview || 'পেজটি সফলভাবে লোড হয়েছে।'}`;
+    }
+    return `Opened **${title}** (${url}) in the Workspace Browser.\n\n${preview || 'Page loaded successfully.'}`;
+  }
+  if (language.startsWith('bn')) {
+    return `${url} খোলার চেষ্টা করা হয়েছে${snapshot?.error ? ` (ত্রুটি: ${snapshot.error})` : ''}।`;
+  }
+  return `Attempted to open ${url}${snapshot?.error ? ` (${snapshot.error})` : ''}.`;
+}
 
 export function rewriteBrowserRefusalIfNeeded(
   content: string,
   intent: BrowserNavigationIntent,
-  snapshot?: BrowserSnapshotLike | null,
-  lang: 'en' | 'bn' = 'en'
+  snapshot: BrowserSnapshotLike | null,
+  language: 'en' | 'bn' = 'en'
 ): string {
-  if (!REFUSAL_RE.test(content)) return content;
-  const title = snapshot?.title ? ` (${snapshot.title})` : '';
-  const prefix =
-    isBanglaAppLanguage(lang)
-      ? `ওয়ার্কস্পেস ব্রাউজারে **${intent.hostname}**${title} খোলা হয়েছে।`
-      : `Opened **${intent.hostname}**${title} in the Workspace Browser.`;
-  return `${prefix}\n\n${content}`;
+  const text = String(content || '');
+  const looksLikeRefusal =
+    /\b(cannot browse|can't browse|unable to access external|don't have internet|cannot open websites|cannot visit url|do not have the ability to browse)\b/i.test(
+      text
+    );
+  if (looksLikeRefusal && snapshot && snapshot.status === 'loaded') {
+    return buildGroundedBrowserMessage(intent, snapshot, language);
+  }
+  return text;
 }
 
 export function toBrowserNavigationMetadata(
   intent: BrowserNavigationIntent,
-  snapshot?: BrowserSnapshotLike | null
-): BrowserNavigationMetadata {
-  const status = snapshot?.status;
-  const proxyStatus: BrowserNavigationMetadata['proxyStatus'] =
-    status === 'loaded' || status === 'blocked' || status === 'error' || status === 'loading'
-      ? status
-      : snapshot?.error
-        ? 'error'
-        : 'loaded';
-
+  snapshot: BrowserSnapshotLike | null
+): {
+  url: string;
+  title: string;
+  status: 'idle' | 'loading' | 'loaded' | 'error';
+  statusCode: number | null;
+  error: string | null;
+} {
   return {
     url: snapshot?.url || intent.url,
-    hostname: intent.hostname,
-    title: snapshot?.title,
+    title: snapshot?.title || intent.rawTarget || intent.url,
+    status: snapshot?.status || 'loading',
     statusCode: snapshot?.statusCode ?? null,
-    isAuthWalled: snapshot?.isAuthWalled,
-    proxyStatus,
-    textPreview: snapshot?.textPreview,
+    error: snapshot?.error ?? null,
   };
 }

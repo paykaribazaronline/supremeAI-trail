@@ -1,18 +1,17 @@
+import {
+  TTS_INTL_VOICES,
+  googleTlForLocale,
+  isIntlTtsLanguage,
+  normalizeTtsLanguage,
+} from '../shared/ttsLanguages';
+import { isBanglaAppLanguage } from './appLanguage';
 import { safeStorage } from './safeStorage';
-import { isBanglaAppLanguage, htmlLangFor } from './appLanguage';
-import { googleTlForLocale, normalizeTtsLanguage, TTS_INTL_VOICES } from '../shared/ttsLanguages';
 
 export type BanglaAccentId = 'bn-bd' | 'bn-in';
 
 export interface TtsAudioChunk {
   audioBase64: string;
   mimeType: string;
-  lang: string;
-  text?: string;
-}
-
-export interface SpeechScriptSegment {
-  text: string;
   lang: string;
 }
 
@@ -21,270 +20,323 @@ export const MIN_VOICE_PITCH = 0.7;
 export const MAX_VOICE_PITCH = 1.35;
 export const DEFAULT_BANGLA_ACCENT: BanglaAccentId = 'bn-bd';
 
-const PITCH_STORAGE_KEY = 'supremeai_voice_pitch';
-const ACCENT_STORAGE_KEY = 'supremeai_bangla_accent';
-const MIC_GAIN_STORAGE_KEY = 'supremeai_mic_input_gain';
+const VOICE_PITCH_KEY = 'supremeai_voice_pitch_v1';
+const BANGLA_ACCENT_KEY = 'supremeai_bangla_accent_v1';
+const MIC_GAIN_KEY = 'supremeai_mic_input_gain_v1';
+const SETTINGS_STORAGE_KEY = 'supremeai_studio_user_settings';
+const TTS_CONFIG_STORAGE_KEY = 'supremeai_global_tts_config_v1';
 
-const BANGLISH_KEYWORDS =
-  /\b(ami|tumi|apni|amra|tomra|kemon|kothay|keno|kobe|kivabe|ki\s+korbo|bhalo|valo|dhonnobad|shuvo|bangla|bangladesh|dhaka|chittagong|sylhet|rajshahi|noakhali|ekhon|hobe|korbo|korchi|bolen|bolun|dekhao|shuno|ache|nai|na\s+ki)\b/i;
+const FEMALE_PERSONAS = new Set(['kore', 'zephyr', 'aoede']);
 
-export function detectBengaliOrBanglish(text: string): boolean {
-  const value = String(text || '');
-  if (!value.trim()) return false;
-  if (/[\u0980-\u09FF]/.test(value)) return true;
-  return BANGLISH_KEYWORDS.test(value);
+export function clampVoicePitch(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_VOICE_PITCH;
+  return Math.round(Math.max(MIN_VOICE_PITCH, Math.min(MAX_VOICE_PITCH, num)) * 100) / 100;
 }
 
-export function clampVoicePitch(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_VOICE_PITCH;
-  return Math.round(Math.min(MAX_VOICE_PITCH, Math.max(MIN_VOICE_PITCH, value)) * 100) / 100;
-}
-
-export function clampMicInputGain(value: number): number {
-  if (!Number.isFinite(value)) return 1.0;
-  return Math.round(Math.min(2.5, Math.max(0.25, value)) * 100) / 100;
+export function clampMicInputGain(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 1.0;
+  return Math.round(Math.max(0.2, Math.min(3.0, num)) * 100) / 100;
 }
 
 export function normalizeBanglaAccent(raw: unknown): BanglaAccentId {
-  const s = String(raw || '').trim().toLowerCase();
-  return s === 'in' || s === 'kolkata' || s === 'bn-in' ? 'bn-in' : 'bn-bd';
+  const v = String(raw || '').trim().toLowerCase();
+  return v === 'bn-in' || v === 'in' || v === 'kolkata' ? 'bn-in' : 'bn-bd';
 }
 
 export function loadVoicePitchPreference(): number {
-  const raw = safeStorage.getItem(PITCH_STORAGE_KEY);
-  const parsed = raw ? Number.parseFloat(raw) : Number.NaN;
-  return clampVoicePitch(parsed);
+  return clampVoicePitch(safeStorage.getItem(VOICE_PITCH_KEY) ?? DEFAULT_VOICE_PITCH);
 }
 
-export function saveVoicePitchPreference(pitch: number, _syncRemote = true): number {
-  const clamped = clampVoicePitch(pitch);
-  safeStorage.setItem(PITCH_STORAGE_KEY, String(clamped));
-  return clamped;
+export function saveVoicePitchPreference(pitch: number): number {
+  const safe = clampVoicePitch(pitch);
+  safeStorage.setItem(VOICE_PITCH_KEY, String(safe));
+  return safe;
 }
 
 export function loadBanglaAccentPreference(): BanglaAccentId {
-  return normalizeBanglaAccent(safeStorage.getItem(ACCENT_STORAGE_KEY));
+  return normalizeBanglaAccent(safeStorage.getItem(BANGLA_ACCENT_KEY) ?? DEFAULT_BANGLA_ACCENT);
 }
 
-export function saveBanglaAccentPreference(accent: BanglaAccentId, _syncRemote = true): BanglaAccentId {
-  const norm = normalizeBanglaAccent(accent);
-  safeStorage.setItem(ACCENT_STORAGE_KEY, norm);
-  return norm;
+export function saveBanglaAccentPreference(accent: BanglaAccentId): BanglaAccentId {
+  const safe = normalizeBanglaAccent(accent);
+  safeStorage.setItem(BANGLA_ACCENT_KEY, safe);
+  return safe;
 }
 
 export function loadMicInputGainPreference(): number {
-  const raw = safeStorage.getItem(MIC_GAIN_STORAGE_KEY);
-  const parsed = raw ? Number.parseFloat(raw) : Number.NaN;
-  return clampMicInputGain(parsed);
+  return clampMicInputGain(safeStorage.getItem(MIC_GAIN_KEY) ?? 1.0);
 }
 
-export function saveMicInputGainPreference(gain: number, _syncRemote = true): number {
-  const clamped = clampMicInputGain(gain);
-  safeStorage.setItem(MIC_GAIN_STORAGE_KEY, String(clamped));
-  return clamped;
+export function saveMicInputGainPreference(gain: number): number {
+  const safe = clampMicInputGain(gain);
+  safeStorage.setItem(MIC_GAIN_KEY, String(safe));
+  return safe;
 }
 
-export function computeScaledRms(samples: Float32Array | number[], gain = 1.0): number {
+export function computeScaledRms(samples: Float32Array, gain = 1.0): number {
   if (!samples || samples.length === 0) return 0;
-  let sumSq = 0;
   const safeGain = clampMicInputGain(gain);
+  let sumSq = 0;
   for (let i = 0; i < samples.length; i += 1) {
-    const s = Math.max(-1, Math.min(1, samples[i] * safeGain));
-    sumSq += s * s;
+    const v = Math.max(-1, Math.min(1, samples[i] * safeGain));
+    sumSq += v * v;
   }
   return Math.min(1, Math.sqrt(sumSq / samples.length));
 }
 
-export function sanitizeSpeechText(raw: string): string {
-  return String(raw || '')
+export function detectBengaliOrBanglish(text: string): boolean {
+  const sample = String(text || '');
+  if (/[\u0980-\u09FF]/.test(sample)) return true;
+  const banglishWords =
+    /\b(ami|tumi|apni|kemon|acho|achen|bhalo|valo|dhonnobad|shukriya|bangla|kotha|bolen|korbo|korte|parbo|hobe|hoyeche|asche|taka|bhai|apu|assalamu|alaikum|ki|koro|korcho|thakbo|ekhon|tomar|amar|apnar)\b/i;
+  const matches = sample.match(new RegExp(banglishWords.source, 'gi'));
+  return Boolean(matches && matches.length >= 2);
+}
+
+export function sanitizeSpeechText(text: string): string {
+  return String(text || '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[#*_~>|]/g, ' ')
+    .replace(/[#>*_~]+/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-export function splitByScriptSegments(text: string): SpeechScriptSegment[] {
-  const cleaned = String(text || '').trim();
-  if (!cleaned) return [];
-  const chunks: SpeechScriptSegment[] = [];
-  const tokenRe = /([\u0980-\u09FF][\u0980-\u09FF0-9\s।,?!'"()-]*|[^\u0980-\u09FF]+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = tokenRe.exec(cleaned)) !== null) {
-    const seg = m[0].trim();
-    if (!seg) continue;
-    const isBn = /[\u0980-\u09FF]/.test(seg);
-    chunks.push({ text: seg, lang: isBn ? 'bn-BD' : 'en-US' });
-  }
-  return chunks.length > 0 ? chunks : [{ text: cleaned, lang: 'en-US' }];
-}
+export function splitByScriptSegments(text: string): Array<{ text: string; lang: string }> {
+  const clean = sanitizeSpeechText(text);
+  if (!clean) return [];
+  const segments: Array<{ text: string; lang: string }> = [];
+  let currentText = '';
+  let currentLang: string | null = null;
 
-export function chunkSpeechSegment(text: string, maxLen = 180): string[] {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return [];
-  if (trimmed.length <= maxLen) return [trimmed];
-
-  const pieces: string[] = [];
-  const sentences = trimmed.split(/(?<=[.!?।])\s+/);
-  let buf = '';
-  for (const s of sentences) {
-    if (!buf) {
-      if (s.length <= maxLen) {
-        buf = s;
-      } else {
-        for (let i = 0; i < s.length; i += maxLen) {
-          pieces.push(s.slice(i, i + maxLen).trim());
-        }
-      }
-    } else if (buf.length + 1 + s.length <= maxLen) {
-      buf = `${buf} ${s}`;
+  for (const token of clean.split(/(\s+)/)) {
+    if (!token) continue;
+    if (/^\s+$/.test(token)) {
+      currentText += token;
+      continue;
+    }
+    const isBn = /[\u0980-\u09FF]/.test(token);
+    const nextLang = isBn ? 'bn-BD' : 'en-US';
+    if (currentLang && currentLang !== nextLang && currentText.trim()) {
+      segments.push({ text: currentText.trim(), lang: currentLang });
+      currentText = token;
+      currentLang = nextLang;
     } else {
-      pieces.push(buf);
-      buf = s;
+      currentText += token;
+      currentLang = currentLang ?? nextLang;
     }
   }
-  if (buf) pieces.push(buf);
-  return pieces.filter(Boolean);
+  if (currentText.trim()) {
+    segments.push({ text: currentText.trim(), lang: currentLang ?? 'en-US' });
+  }
+  return segments;
+}
+
+export function chunkSpeechSegment(text: string, maxChars = 175): string[] {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const chunks: string[] = [];
+  const sentences = clean.split(/(?<=[.!?।])\s+/);
+  let current = '';
+
+  for (const sentence of sentences) {
+    if (!sentence) continue;
+    if ((current ? `${current} ${sentence}` : sentence).length <= maxChars) {
+      current = current ? `${current} ${sentence}` : sentence;
+    } else {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      if (sentence.length <= maxChars) {
+        current = sentence;
+      } else {
+        const words = sentence.split(/\s+/);
+        for (const word of words) {
+          if ((current ? `${current} ${word}` : word).length <= maxChars) {
+            current = current ? `${current} ${word}` : word;
+          } else {
+            if (current) chunks.push(current);
+            current = word.slice(0, maxChars);
+          }
+        }
+      }
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 export function voicePitchToSsml(pitch: number): string {
-  const clamped = clampVoicePitch(pitch);
-  const deltaPct = Math.round((clamped - 1.0) * 50);
-  return deltaPct >= 0 ? `+${deltaPct}%` : `${deltaPct}%`;
+  const safe = clampVoicePitch(pitch);
+  const deltaHz = Math.round((safe - 1.0) * 40);
+  return `${deltaHz >= 0 ? '+' : ''}${deltaHz}Hz`;
+}
+
+export function buildBanglaSpeechStylePrompt(opts: {
+  pitch?: number;
+  accent?: BanglaAccentId;
+  hasBengali?: boolean;
+  hasLatin?: boolean;
+  language?: string;
+}): string {
+  const accent = normalizeBanglaAccent(opts.accent);
+  const region = accent === 'bn-in' ? 'Kolkata Bengali' : 'Bangladeshi Dhaka Bengali';
+  const bilingualNote = opts.hasLatin ? ' Pronounce English terms naturally.' : '';
+  return `Speak clearly and warmly in natural ${region} cadence.${bilingualNote}`;
 }
 
 export function resolveEdgeNeuralVoice(
   text: string,
   voicePersona = 'Zephyr',
-  language = 'en',
+  language?: string,
   accent: BanglaAccentId = DEFAULT_BANGLA_ACCENT
 ): { voice: string; lang: string } {
-  const hasBengali = /[\u0980-\u09FF]/.test(text);
-  const malePersonas = new Set(['Puck', 'Charon', 'Fenrir']);
-  const isMale = malePersonas.has(voicePersona);
-  const normLang = normalizeTtsLanguage(language);
+  const isFemale = FEMALE_PERSONAS.has(String(voicePersona || '').toLowerCase());
+  const normalizedLang = normalizeTtsLanguage(language);
+  const hasBengaliScript = /[\u0980-\u09FF]/.test(text || '');
 
-  if (hasBengali || isBanglaAppLanguage(normLang)) {
-    const normAccent = normalizeBanglaAccent(accent);
-    if (normAccent === 'bn-in') {
+  if (hasBengaliScript || isBanglaAppLanguage(language || '') || normalizedLang === 'bn') {
+    const safeAccent = normalizeBanglaAccent(accent);
+    if (safeAccent === 'bn-in') {
       return {
-        voice: isMale ? 'bn-IN-BashkarNeural' : 'bn-IN-TanishaaNeural',
+        voice: isFemale ? 'bn-IN-TanishaaNeural' : 'bn-IN-BashkarNeural',
         lang: 'bn-IN',
       };
     }
     return {
-      voice: isMale ? 'bn-BD-PradeepNeural' : 'bn-BD-NabanitaNeural',
+      voice: isFemale ? 'bn-BD-NabanitaNeural' : 'bn-BD-PradeepNeural',
       lang: 'bn-BD',
     };
   }
 
-  const intlVoice = TTS_INTL_VOICES[normLang as keyof typeof TTS_INTL_VOICES];
-  if (intlVoice) {
-    return {
-      voice: isMale ? intlVoice.male : intlVoice.female,
-      lang: intlVoice.lang,
-    };
+  if (isIntlTtsLanguage(normalizedLang)) {
+    const entry = TTS_INTL_VOICES[normalizedLang];
+    if (entry) {
+      return {
+        voice: isFemale ? entry.female : entry.male,
+        lang: entry.lang,
+      };
+    }
   }
 
   return {
-    voice: isMale ? 'en-US-AndrewNeural' : 'en-US-AriaNeural',
+    voice: isFemale ? 'en-US-AriaNeural' : 'en-US-GuyNeural',
     lang: 'en-US',
   };
 }
 
-export function buildBanglaSpeechStylePrompt(opts: {
-  pitch: number;
-  accent: BanglaAccentId;
-  hasBengali: boolean;
-  hasLatin: boolean;
-  language?: string;
-}): string {
-  const accentLabel =
-    normalizeBanglaAccent(opts.accent) === 'bn-in'
-      ? 'West Bengal / Kolkata Bengali'
-      : 'Bangladeshi / Dhaka Bengali';
-  if (opts.hasBengali && opts.hasLatin) {
-    return `Speak naturally in ${accentLabel} with smooth code-switching for English terms.`;
-  }
-  if (opts.hasBengali) {
-    return `Speak clearly and naturally in ${accentLabel}.`;
-  }
-  return `Speak clearly and naturally in ${htmlLangFor(opts.language || 'en')}.`;
+export function buildClientDirectTtsUrl(text: string, locale = 'en-US'): string {
+  const tl = googleTlForLocale(locale);
+  const q = encodeURIComponent(String(text || '').slice(0, 180));
+  return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${q}`;
 }
 
 export function pickNativeSpeechVoice(
-  voices: SpeechSynthesisVoice[],
-  targetLang: string,
-  voicePersona = 'Zephyr',
-  accent: BanglaAccentId = DEFAULT_BANGLA_ACCENT
+  voices: ReadonlyArray<SpeechSynthesisVoice>,
+  locale: string,
+  voicePersona?: string,
+  accent?: BanglaAccentId
 ): SpeechSynthesisVoice | null {
   if (!Array.isArray(voices) || voices.length === 0) return null;
-  const lowerTarget = targetLang.toLowerCase();
-  const baseLang = lowerTarget.split('-')[0];
-  const exact = voices.filter((v) => v.lang.toLowerCase() === lowerTarget);
-  const family = voices.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
-  const candidates = exact.length > 0 ? exact : family;
+  const targetLocale = String(locale || 'en-US').toLowerCase();
+  const baseLang = targetLocale.split('-')[0];
+  const preferredAccent = accent ? normalizeBanglaAccent(accent) : null;
+  const preferFemale = FEMALE_PERSONAS.has(String(voicePersona || '').toLowerCase());
+
+  const exact = voices.filter((v) => v.lang.toLowerCase() === (preferredAccent || targetLocale));
+  const candidates =
+    exact.length > 0
+      ? exact
+      : voices.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
   if (candidates.length === 0) return null;
 
-  const preferBd = normalizeBanglaAccent(accent) === 'bn-bd';
-  if (isBanglaAppLanguage(baseLang)) {
-    const regionHit = candidates.find((v) =>
-      v.lang.toLowerCase().includes(preferBd ? 'bd' : 'in')
-    );
-    if (regionHit) return regionHit;
-  }
-
-  const malePersonas = new Set(['Puck', 'Charon', 'Fenrir']);
-  const wantMale = malePersonas.has(voicePersona);
-  const personaMatch = candidates.find((v) =>
-    wantMale
-      ? /male|david|andrew|guy|pradeep|bashkar/i.test(v.name)
-      : /female|aria|jenny|zira|samantha|nabanita|tanishaa/i.test(v.name)
+  const genderHint = candidates.find((v) =>
+    preferFemale
+      ? /female|nabanita|tanishaa|aria|jenny|samantha|google/i.test(v.name)
+      : /male|pradeep|bashkar|guy|david|daniel/i.test(v.name)
   );
-  return personaMatch || candidates[0];
+  return genderHint ?? candidates[0];
 }
 
 export function resolveSpeechUtteranceTarget(
   text: string,
-  segmentLang?: string,
-  activeLanguage = 'en',
-  voices: SpeechSynthesisVoice[] = [],
-  voicePersona = 'Zephyr',
+  segmentLang: string | undefined,
+  appLanguage: string,
+  voices: ReadonlyArray<SpeechSynthesisVoice> = [],
+  voicePersona?: string,
   accent: BanglaAccentId = DEFAULT_BANGLA_ACCENT
-): {
-  lang: string;
-  targetScriptLang: string;
-  tl: string;
-  voice: SpeechSynthesisVoice | null;
-} {
-  const hasBengali = /[\u0980-\u09FF]/.test(text);
-  const isBn = hasBengali || segmentLang?.toLowerCase().startsWith('bn') || isBanglaAppLanguage(activeLanguage);
-  if (isBn) {
-    const locale = normalizeBanglaAccent(accent) === 'bn-in' ? 'bn-IN' : 'bn-BD';
-    const voice = pickNativeSpeechVoice(voices, locale, voicePersona, accent);
-    return {
-      lang: voice?.lang || locale,
-      targetScriptLang: 'bn-BD',
-      tl: googleTlForLocale(locale),
-      voice,
-    };
+): { lang: string; voice: SpeechSynthesisVoice | null } {
+  const hasBengali = /[\u0980-\u09FF]/.test(text || '');
+  let locale: string;
+  if (hasBengali || (segmentLang && segmentLang.toLowerCase().startsWith('bn'))) {
+    locale = normalizeBanglaAccent(accent) === 'bn-in' ? 'bn-IN' : 'bn-BD';
+  } else if (isIntlTtsLanguage(appLanguage)) {
+    const intl = TTS_INTL_VOICES[normalizeTtsLanguage(appLanguage)];
+    locale = intl?.lang || 'en-US';
+  } else if (segmentLang) {
+    locale = segmentLang;
+  } else if (isBanglaAppLanguage(appLanguage)) {
+    locale = normalizeBanglaAccent(accent) === 'bn-in' ? 'bn-IN' : 'bn-BD';
+  } else {
+    locale = 'en-US';
   }
 
-  const norm = normalizeTtsLanguage(activeLanguage);
-  const intl = TTS_INTL_VOICES[norm as keyof typeof TTS_INTL_VOICES];
-  const locale = intl?.lang || segmentLang || 'en-US';
-  const voice = pickNativeSpeechVoice(voices, locale, voicePersona, accent);
   return {
-    lang: voice?.lang || locale,
-    targetScriptLang: locale,
-    tl: googleTlForLocale(locale),
-    voice,
+    lang: locale,
+    voice: pickNativeSpeechVoice(voices, locale, voicePersona, accent),
   };
 }
 
-export function buildClientDirectTtsUrl(text: string, lang = 'en-US'): string {
-  const tl = googleTlForLocale(lang);
-  return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text.slice(0, 200))}`;
+export function buildVoiceTtsSyncSnapshotFromStorage(overrides?: {
+  language?: string;
+  voicePersona?: string;
+  pitch?: number;
+  banglaAccent?: BanglaAccentId;
+  micInputGain?: number;
+}): {
+  language: string;
+  voicePersona: string;
+  pitch: number;
+  banglaAccent: BanglaAccentId;
+  micInputGain: number;
+} {
+  let storedLanguage = 'en';
+  let storedVoice = 'Zephyr';
+  try {
+    const rawSettings = safeStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings) as { language?: unknown };
+      if (typeof parsed?.language === 'string' && parsed.language.trim()) {
+        storedLanguage = parsed.language.trim();
+      }
+    }
+    const rawTts = safeStorage.getItem(TTS_CONFIG_STORAGE_KEY);
+    if (rawTts) {
+      const parsed = JSON.parse(rawTts) as { voicePersona?: unknown; language?: unknown };
+      if (typeof parsed?.voicePersona === 'string' && parsed.voicePersona.trim()) {
+        storedVoice = parsed.voicePersona.trim();
+      }
+      if (typeof parsed?.language === 'string' && parsed.language.trim()) {
+        storedLanguage = parsed.language.trim();
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  return {
+    language: overrides?.language?.trim() || storedLanguage,
+    voicePersona: overrides?.voicePersona?.trim() || storedVoice,
+    pitch: clampVoicePitch(overrides?.pitch ?? loadVoicePitchPreference()),
+    banglaAccent: normalizeBanglaAccent(overrides?.banglaAccent ?? loadBanglaAccentPreference()),
+    micInputGain: clampMicInputGain(overrides?.micInputGain ?? loadMicInputGainPreference()),
+  };
 }

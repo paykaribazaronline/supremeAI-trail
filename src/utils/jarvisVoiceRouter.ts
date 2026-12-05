@@ -1,87 +1,69 @@
-import type { KnowledgeDoc } from '../types';
-import { shouldRouteToAutonomousAgent } from '../shared/agentTypes';
-import { detectDirectDashboardActionWithPayload, type DashboardActionType } from '../services/intentOrchestrator';
-import { detectBengaliOrBanglish } from './speechUtils';
+import type { AppLanguage, KnowledgeDoc } from '../types';
+import {
+  detectDirectDashboardActionWithPayload,
+  detectPromptLanguage,
+  type DashboardActionMatch,
+} from '../services/intentOrchestrator';
 
-export type SpokenCommandLanguage = 'en' | 'bn' | 'banglish';
-
-export interface JarvisToggleTransition {
-  nextJarvisEnabled: boolean;
-  nextLiveVoiceOpen: boolean;
-  action: 'enable' | 'disable';
-}
-
-export function computeJarvisToggleState(
-  currentlyEnabled: boolean,
-  isLiveVoiceOpen: boolean
-): JarvisToggleTransition {
-  const active = currentlyEnabled || isLiveVoiceOpen;
-  if (active) {
-    return { nextJarvisEnabled: false, nextLiveVoiceOpen: false, action: 'disable' };
-  }
-  return { nextJarvisEnabled: true, nextLiveVoiceOpen: true, action: 'enable' };
-}
-
-export type SpokenJarvisClassification =
+export type JarvisVoiceClassification =
   | {
       kind: 'dashboard_action';
       cleanedTranscript: string;
-      language: SpokenCommandLanguage;
-      dashboardMatch: { action: DashboardActionType; payload?: string };
+      language: 'en' | 'bn' | 'banglish';
+      dashboardMatch: DashboardActionMatch;
     }
   | {
-      kind: 'autonomous_task';
+      kind: 'chat' | 'autonomous_task';
       cleanedTranscript: string;
-      language: SpokenCommandLanguage;
-    }
-  | {
-      kind: 'conversation';
-      cleanedTranscript: string;
-      language: SpokenCommandLanguage;
+      language: 'en' | 'bn' | 'banglish';
+      dashboardMatch?: DashboardActionMatch;
     };
+
+export function computeJarvisToggleState(
+  currentlyEnabled: boolean,
+  currentlyLiveVoiceOpen: boolean
+): {
+  nextJarvisEnabled: boolean;
+  nextLiveVoiceOpen: boolean;
+  action: 'enable' | 'disable';
+} {
+  if (currentlyEnabled || currentlyLiveVoiceOpen) {
+    return {
+      nextJarvisEnabled: false,
+      nextLiveVoiceOpen: false,
+      action: 'disable',
+    };
+  }
+  return {
+    nextJarvisEnabled: true,
+    nextLiveVoiceOpen: true,
+    action: 'enable',
+  };
+}
 
 export function classifySpokenJarvisCommand(params: {
   transcript: string;
   isAdmin?: boolean;
   workspaceFileCount?: number;
-  knowledgeDocs?: KnowledgeDoc[];
-}): SpokenJarvisClassification {
-  const cleanedTranscript = String(params.transcript || '')
-    .replace(/^(?:hey\s+|ok\s+|hi\s+)?(?:jarvis|supreme\s*ai)[,:\s]*/i, '')
-    .trim() || String(params.transcript || '').trim();
+  knowledgeDocs?: ReadonlyArray<KnowledgeDoc>;
+  language?: AppLanguage;
+}): JarvisVoiceClassification {
+  const cleanedTranscript = String(params.transcript || '').trim();
+  const lower = cleanedTranscript.toLowerCase();
+  const language = detectPromptLanguage(cleanedTranscript);
 
-  const language: SpokenCommandLanguage = /[\u0980-\u09FF]/.test(cleanedTranscript)
-    ? 'bn'
-    : detectBengaliOrBanglish(cleanedTranscript)
-      ? 'banglish'
-      : 'en';
-
-  if (/\b(stop\s+jarvis|disable\s+jarvis|turn\s+off\s+jarvis|জারভিস\s+বন্ধ)\b/i.test(cleanedTranscript)) {
+  const direct = detectDirectDashboardActionWithPayload(cleanedTranscript, Boolean(params.isAdmin));
+  if (direct.action !== 'none') {
     return {
       kind: 'dashboard_action',
       cleanedTranscript,
       language,
-      dashboardMatch: { action: 'disable_jarvis' },
-    };
-  }
-
-  const dashboardMatch = detectDirectDashboardActionWithPayload(cleanedTranscript, Boolean(params.isAdmin));
-  if (dashboardMatch.action !== 'none') {
-    return {
-      kind: 'dashboard_action',
-      cleanedTranscript,
-      language,
-      dashboardMatch,
+      dashboardMatch: direct,
     };
   }
 
   if (
-    shouldRouteToAutonomousAgent({
-      promptText: cleanedTranscript,
-      hasAttachments: false,
-      deepResearch: false,
-      workspaceFileCount: params.workspaceFileCount ?? 0,
-    })
+    /\b(build|create|generate|make|write a complete|deep research|analyze and fix)\b/i.test(lower)
   ) {
     return {
       kind: 'autonomous_task',
@@ -91,7 +73,7 @@ export function classifySpokenJarvisCommand(params: {
   }
 
   return {
-    kind: 'conversation',
+    kind: 'chat',
     cleanedTranscript,
     language,
   };

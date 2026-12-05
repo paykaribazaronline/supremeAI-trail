@@ -1,12 +1,10 @@
-export function isPythonRuntimeLang(lang?: string | null, code?: string): boolean {
-  const norm = String(lang || '').trim().toLowerCase();
-  if (norm === 'python' || norm === 'py' || norm === 'py3' || norm === 'python3') {
+export function isPythonRuntimeLang(lang?: string, sourceCode?: string): boolean {
+  const clean = String(lang || '').trim().toLowerCase();
+  if (clean === 'py' || clean === 'python' || clean === 'python3' || clean === 'py3') {
     return true;
   }
-  if (!norm && code) {
-    return /^\s*(?:def\s+\w+\s*\(|import\s+\w+|from\s+\w+\s+import\b|print\s*\()/m.test(code);
-  }
-  return false;
+  const code = String(sourceCode || '');
+  return !clean && /^\s*(?:def\s+\w+\(|import\s+\w+|from\s+\w+\s+import|print\()/m.test(code);
 }
 
 export function buildPyodideSandboxHtml(params: {
@@ -15,60 +13,46 @@ export function buildPyodideSandboxHtml(params: {
   darkMode?: boolean;
   mode?: 'preview' | 'sandbox';
 }): string {
-  const { code, runId, darkMode = true, mode = 'sandbox' } = params;
-  const bg = darkMode ? '#090d16' : '#f8fafc';
+  const { code, runId, darkMode = true } = params;
+  const serializedCode = JSON.stringify(String(code || ''));
+  const serializedRunId = JSON.stringify(String(runId || 'py_run'));
+  const bg = darkMode ? '#0f172a' : '#f8fafc';
   const fg = darkMode ? '#e2e8f0' : '#0f172a';
-  const serializedCode = JSON.stringify(code).replace(/<\/script>/gi, '<\\/script>');
-  const serializedRunId = JSON.stringify(runId);
 
-  return `<!DOCTYPE html>
-<html class="${darkMode ? 'dark' : ''}">
+  return `<!doctype html>
+<html>
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="utf-8" />
   <style>
-    body { margin: 0; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: ${bg}; color: ${fg}; font-size: 13px; line-height: 1.5; }
-    #out { white-space: pre-wrap; word-break: break-word; }
-    .err { color: #f43f5e; }
-    .status { color: #38bdf8; font-size: 12px; margin-bottom: 8px; }
+    body { margin: 0; padding: 16px; background: ${bg}; color: ${fg}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+    .err { color: #f87171; }
   </style>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
 </head>
 <body>
-  <div id="status" class="status">Loading Python 3 (Pyodide WebAssembly)...</div>
-  <div id="out"></div>
-  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <pre id="out">Loading Python (Pyodide) runtime…</pre>
   <script>
-    (async function() {
+    (async function () {
       const outEl = document.getElementById('out');
-      const statusEl = document.getElementById('status');
       const runId = ${serializedRunId};
-      const emit = (level, text) => {
-        const line = document.createElement('div');
-        if (level === 'error') line.className = 'err';
-        line.textContent = String(text);
-        outEl.appendChild(line);
-        try {
-          window.parent.postMessage({ channel: 'supremeai-sandbox', runId, type: 'log', level, text: String(text) }, '*');
-        } catch (_) {}
-      };
+      const code = ${serializedCode};
+      const logs = [];
+      const started = performance.now();
       try {
         const pyodide = await loadPyodide({
-          stdout: (t) => emit('log', t),
-          stderr: (t) => emit('error', t),
+          stdout: (line) => { logs.push(line); outEl.textContent = logs.join('\\n'); },
+          stderr: (line) => { logs.push('[stderr] ' + line); outEl.textContent = logs.join('\\n'); },
         });
-        statusEl.textContent = ${JSON.stringify(mode === 'preview' ? 'Python 3.12 Output' : 'Python 3.12 Ready')};
-        const result = await pyodide.runPythonAsync(${serializedCode});
-        if (result !== undefined && result !== null) {
-          emit('result', String(result));
-        }
-        window.parent.postMessage({ channel: 'supremeai-sandbox', runId, type: 'done' }, '*');
-        window.parent.postMessage({ channel: 'supremeai-preview', type: 'verified' }, '*');
+        outEl.textContent = '';
+        await pyodide.runPythonAsync(code);
+        if (logs.length === 0) outEl.textContent = '(Python execution completed with no stdout)';
+        window.parent.postMessage({ type: 'supremeai-sandbox-done', runId, ok: true, durationMs: Math.round(performance.now() - started), logs }, '*');
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
-        statusEl.textContent = 'Python execution error';
-        emit('error', msg);
-        window.parent.postMessage({ channel: 'supremeai-sandbox', runId, type: 'error', message: msg }, '*');
-        window.parent.postMessage({ channel: 'supremeai-preview', type: 'error', message: msg }, '*');
+        outEl.className = 'err';
+        outEl.textContent = msg;
+        window.parent.postMessage({ type: 'supremeai-sandbox-error', runId, error: msg }, '*');
       }
     })();
   </script>

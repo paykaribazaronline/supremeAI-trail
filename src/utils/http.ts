@@ -2,98 +2,98 @@ import { resolveApiUrl } from '../config/env';
 import { nativeOrBrowserFetch } from '../bridge/platform';
 
 export class HttpError extends Error {
-  readonly status: number;
-  readonly body: unknown;
-  readonly url: string;
+  public readonly status: number;
+  public readonly body: unknown;
 
-  constructor(message: string, status: number, body?: unknown, url = '') {
+  constructor(status: number, message: string, body?: unknown) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
     this.body = body;
-    this.url = url;
   }
 }
 
 export interface FetchJsonOptions extends RequestInit {
   timeoutMs?: number;
-  rawUrl?: boolean;
 }
 
+/**
+ * বাংলা মন্তব্য: টাইমআউট ও JSON পার্সিংসহ নিরাপদ fetch হেল্পার।
+ */
 export async function fetchJson<T = unknown>(
-  inputUrl: string,
+  url: string,
   options: FetchJsonOptions = {}
 ): Promise<T> {
-  const { timeoutMs = 15_000, rawUrl = false, headers, signal, ...rest } = options;
-  const resolvedUrl =
-    rawUrl || /^https?:\/\//i.test(inputUrl) ? inputUrl : resolveApiUrl(inputUrl);
-
+  const { timeoutMs = 15_000, signal: externalSignal, ...init } = options;
   const controller = new AbortController();
+  let timedOut = false;
+
   const timer =
     timeoutMs > 0
       ? setTimeout(() => {
-          controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+          timedOut = true;
+          controller.abort();
         }, timeoutMs)
       : null;
 
-  const onAbort = () => controller.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) controller.abort(signal.reason);
-    else signal.addEventListener('abort', onAbort, { once: true });
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
 
   try {
+    const resolvedUrl = resolveApiUrl(url);
     const response = await nativeOrBrowserFetch(resolvedUrl, {
-      ...rest,
-      headers: {
-        Accept: 'application/json',
-        ...(headers || {}),
-      },
+      credentials: init.credentials ?? 'include',
+      ...init,
       signal: controller.signal,
     });
 
     const contentType = response.headers.get('content-type') || '';
-    const isJson = contentType.includes('application/json') || contentType.includes('+json');
-    let body: unknown = null;
+    const isJson = contentType.toLowerCase().includes('application/json');
+    const rawText = await response.text();
+    let body: unknown = rawText;
 
-    if (response.status !== 204) {
-      const text = await response.text().catch(() => '');
-      if (text) {
+    if (rawText.trim()) {
+      if (isJson || rawText.trim().startsWith('{') || rawText.trim().startsWith('[')) {
         try {
-          body = JSON.parse(text);
+          body = JSON.parse(rawText);
         } catch {
-          body = text;
+          if (response.ok) {
+            throw new HttpError(0, 'Invalid JSON response from server', rawText);
+          }
         }
+      } else if (response.ok) {
+        throw new HttpError(0, 'Expected JSON response from server', rawText);
       }
+    } else {
+      body = {};
     }
 
     if (!response.ok) {
-      const msg =
-        (body && typeof body === 'object' && 'error' in body && typeof (body as { error?: unknown }).error === 'string'
-          ? (body as { error: string }).error
-          : null) ||
-        (body && typeof body === 'object' && 'message' in body && typeof (body as { message?: unknown }).message === 'string'
-          ? (body as { message: string }).message
-          : null) ||
+      const errorMessage =
+        (typeof body === 'object' &&
+          body !== null &&
+          'error' in body &&
+          typeof (body as { error?: unknown }).error === 'string' &&
+          (body as { error: string }).error) ||
         `HTTP ${response.status}`;
-      throw new HttpError(msg, response.status, body, resolvedUrl);
-    }
-
-    if (!isJson && typeof body === 'string') {
-      throw new HttpError('Expected JSON response', response.status, body, resolvedUrl);
+      throw new HttpError(response.status, errorMessage, body);
     }
 
     return body as T;
   } catch (err) {
     if (err instanceof HttpError) throw err;
-    throw new HttpError(
-      err instanceof Error ? err.message : String(err),
-      0,
-      undefined,
-      resolvedUrl
-    );
+    if (timedOut) {
+      throw new HttpError(0, `Request timed out after ${timeoutMs}ms`);
+    }
+    throw new HttpError(0, err instanceof Error ? err.message : 'Network request failed');
   } finally {
     if (timer) clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }

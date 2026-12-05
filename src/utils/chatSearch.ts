@@ -4,34 +4,50 @@ export const FOCUS_CHAT_SEARCH_EVENT = 'supremeai:focus-chat-search';
 
 export interface ChatSearchMatch {
   session: ChatSession;
-  matchedIn: 'title' | 'message';
   snippet?: string;
+  score: number;
 }
 
-export function searchChatSessions(sessions: ChatSession[], rawQuery: string): ChatSearchMatch[] {
-  const query = String(rawQuery || '').trim().toLowerCase();
-  if (!query) return [];
+/**
+ * বাংলা মন্তব্য: সাইডবারের পুরনো চ্যাট সেশন ও মেসেজ কনটেন্টের ভেতর দ্রুত সার্চ করে।
+ */
+export function searchChatSessions(
+  sessions: ReadonlyArray<ChatSession>,
+  query: string
+): ChatSearchMatch[] {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
 
-  const tokens = query.split(/\s+/).filter(Boolean);
-  const results: ChatSearchMatch[] = [];
-
+  const matches: ChatSearchMatch[] = [];
   for (const session of sessions) {
-    const titleLower = (session.title || '').toLowerCase();
-    if (tokens.every((tok) => titleLower.includes(tok))) {
-      results.push({ session, matchedIn: 'title' });
+    const title = String(session.title || '');
+    const titleIdx = title.toLowerCase().indexOf(q);
+    if (titleIdx >= 0) {
+      matches.push({
+        session,
+        score: titleIdx === 0 ? 100 : 80,
+      });
       continue;
     }
-    const matchedMsg = session.messages.find((msg) => {
-      const contentLower = (msg.content || '').toLowerCase();
-      return tokens.every((tok) => contentLower.includes(tok));
-    });
-    if (matchedMsg) {
-      const raw = String(matchedMsg.content || '').replace(/\s+/g, ' ').trim();
-      const idx = raw.toLowerCase().indexOf(tokens[0]);
-      const start = idx > 24 ? idx - 24 : 0;
-      const snippet = `${start > 0 ? '…' : ''}${raw.slice(start, start + 100)}${raw.length > start + 100 ? '…' : ''}`;
-      results.push({ session, matchedIn: 'message', snippet });
+
+    for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+      const content = String(session.messages[i]?.content || '');
+      const idx = content.toLowerCase().indexOf(q);
+      if (idx >= 0) {
+        const start = Math.max(0, idx - 24);
+        const end = Math.min(content.length, idx + q.length + 48);
+        const prefix = start > 0 ? '…' : '';
+        const suffix = end < content.length ? '…' : '';
+        const snippet = `${prefix}${content.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
+        matches.push({ session, snippet, score: 50 });
+        break;
+      }
     }
   }
-  return results;
+
+  return matches.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (b.session.updatedAt || b.session.createdAt) - (a.session.updatedAt || a.session.createdAt)
+  );
 }

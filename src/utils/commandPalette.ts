@@ -1,8 +1,7 @@
 import { safeStorage } from './safeStorage';
 
 export const OPEN_COMMAND_PALETTE_EVENT = 'supremeai:open-command-palette';
-const RECENT_PALETTE_STORAGE_KEY = 'supremeai_command_palette_recent_v1';
-const MAX_RECENT_ITEMS = 8;
+const RECENT_PALETTE_KEY = 'supremeai_recent_palette_ids_v1';
 
 export type PaletteGroup = 'attention' | 'recent' | 'actions' | 'pages' | 'admin' | 'chats';
 
@@ -10,8 +9,8 @@ export interface PaletteItem {
   id: string;
   title: string;
   subtitle?: string;
-  keywords?: string[];
   group: PaletteGroup;
+  keywords?: string[];
   badge?: {
     text: string;
     tone: 'critical' | 'warning' | 'info';
@@ -31,17 +30,16 @@ export function openCommandPalette(): void {
 }
 
 export function isPaletteShortcut(e: KeyboardEvent): boolean {
-  const key = (e.key || '').toLowerCase();
-  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'k';
+  return (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
 }
 
 export function loadRecentPaletteIds(): string[] {
   try {
-    const raw = safeStorage.getItem(RECENT_PALETTE_STORAGE_KEY);
+    const raw = safeStorage.getItem(RECENT_PALETTE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed)
-      ? parsed.filter((id): id is string => typeof id === 'string').slice(0, MAX_RECENT_ITEMS)
+      ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 8)
       : [];
   } catch {
     return [];
@@ -49,73 +47,55 @@ export function loadRecentPaletteIds(): string[] {
 }
 
 export function rememberPaletteItem(id: string): void {
-  const existing = loadRecentPaletteIds().filter((x) => x !== id);
-  const next = [id, ...existing].slice(0, MAX_RECENT_ITEMS);
-  safeStorage.setItem(RECENT_PALETTE_STORAGE_KEY, JSON.stringify(next));
-}
-
-function scoreItem(item: PaletteItem, query: string): number {
-  if (!query) return 1;
-  const title = item.title.toLowerCase();
-  const subtitle = (item.subtitle || '').toLowerCase();
-  const keywords = (item.keywords || []).join(' ').toLowerCase();
-  if (title === query) return 100;
-  if (title.startsWith(query)) return 80;
-  if (title.includes(query)) return 60;
-  if (subtitle.includes(query)) return 40;
-  if (keywords.includes(query)) return 30;
-  const tokens = query.split(/\s+/).filter(Boolean);
-  const hay = `${title} ${subtitle} ${keywords}`;
-  if (tokens.length > 1 && tokens.every((tok) => hay.includes(tok))) return 25;
-  return 0;
+  const clean = String(id || '').trim();
+  if (!clean) return;
+  const current = loadRecentPaletteIds().filter((item) => item !== clean);
+  current.unshift(clean);
+  safeStorage.setItem(RECENT_PALETTE_KEY, JSON.stringify(current.slice(0, 8)));
 }
 
 const GROUP_ORDER: PaletteGroup[] = ['attention', 'recent', 'actions', 'pages', 'admin', 'chats'];
 
 export function rankPaletteItems(
-  items: PaletteItem[],
-  rawQuery: string,
-  recentIds: string[] = []
+  items: ReadonlyArray<PaletteItem>,
+  query: string,
+  recentIds: ReadonlyArray<string> = []
 ): RankedPaletteGroup[] {
-  const query = String(rawQuery || '').trim().toLowerCase();
+  const q = String(query || '').trim().toLowerCase();
+  const recentSet = new Set(recentIds);
   const buckets = new Map<PaletteGroup, Array<{ item: PaletteItem; score: number }>>();
 
-  if (!query && recentIds.length > 0) {
-    const byId = new Map(items.map((item) => [item.id, item]));
-    const recentItems: Array<{ item: PaletteItem; score: number }> = [];
-    for (const id of recentIds) {
-      const found = byId.get(id);
-      if (found && found.group !== 'attention') {
-        recentItems.push({ item: found, score: 100 });
-      }
-    }
-    if (recentItems.length > 0) {
-      buckets.set('recent', recentItems);
-    }
-  }
-
   for (const item of items) {
-    const score = scoreItem(item, query);
-    if (score <= 0) continue;
-    const list = buckets.get(item.group) || [];
-    list.push({ item, score });
-    buckets.set(item.group, list);
+    const haystack = [item.title, item.subtitle || '', ...(item.keywords || [])]
+      .join(' ')
+      .toLowerCase();
+
+    if (q) {
+      if (!haystack.includes(q)) continue;
+      const score = item.title.toLowerCase().startsWith(q)
+        ? 100
+        : item.title.toLowerCase().includes(q)
+          ? 70
+          : 40;
+      const list = buckets.get(item.group) ?? [];
+      list.push({ item, score });
+      buckets.set(item.group, list);
+    } else {
+      const targetGroup: PaletteGroup =
+        item.group !== 'attention' && recentSet.has(item.id) ? 'recent' : item.group;
+      const list = buckets.get(targetGroup) ?? [];
+      const recentRank = recentIds.indexOf(item.id);
+      list.push({ item, score: recentRank >= 0 ? 100 - recentRank : 10 });
+      buckets.set(targetGroup, list);
+    }
   }
 
-  const result: RankedPaletteGroup[] = [];
-  for (const group of GROUP_ORDER) {
-    const entries = buckets.get(group);
-    if (!entries || entries.length === 0) continue;
-    entries.sort((a, b) => b.score - a.score);
-    result.push({ group, items: entries.map((e) => e.item) });
-  }
-  return result;
+  return GROUP_ORDER.map((group) => ({
+    group,
+    items: (buckets.get(group) ?? []).sort((a, b) => b.score - a.score).map((x) => x.item),
+  })).filter((g) => g.items.length > 0);
 }
 
-export function flattenGroups(groups: RankedPaletteGroup[]): PaletteItem[] {
-  const out: PaletteItem[] = [];
-  for (const g of groups) {
-    out.push(...g.items);
-  }
-  return out;
+export function flattenGroups(groups: ReadonlyArray<RankedPaletteGroup>): PaletteItem[] {
+  return groups.flatMap((g) => g.items);
 }

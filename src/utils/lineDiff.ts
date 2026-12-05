@@ -1,34 +1,23 @@
-export interface LineDiffEntry {
-  kind: 'equal' | 'add' | 'remove';
-  type: 'equal' | 'add' | 'remove';
+export interface DiffLine {
+  kind: 'context' | 'add' | 'remove';
+  type: 'context' | 'add' | 'remove';
   content: string;
-  line: string;
   oldLine?: number;
   newLine?: number;
   oldLineNumber?: number;
   newLineNumber?: number;
 }
 
-export interface DiffSummary {
-  added: number;
-  removed: number;
-  additions: number;
-  deletions: number;
-  unchanged: number;
-  hasChanges: boolean;
-}
-
-function makeEntry(
-  kind: 'equal' | 'add' | 'remove',
+function makeLine(
+  kind: 'context' | 'add' | 'remove',
   content: string,
   oldLine?: number,
   newLine?: number
-): LineDiffEntry {
+): DiffLine {
   return {
     kind,
     type: kind,
     content,
-    line: content,
     oldLine,
     newLine,
     oldLineNumber: oldLine,
@@ -36,79 +25,82 @@ function makeEntry(
   };
 }
 
-/**
- * Computes an LCS-based line diff with a safe fallback for very large files.
- */
-export function computeLineDiff(before: string, after: string): LineDiffEntry[] {
+export function computeLineDiff(before: string, after: string): DiffLine[] {
   const a = String(before || '').split('\n');
   const b = String(after || '').split('\n');
+  const m = a.length;
+  const n = b.length;
 
-  if (a.length * b.length > 250_000) {
-    const out: LineDiffEntry[] = [];
-    const maxLen = Math.max(a.length, b.length);
+  if (m * n > 400_000) {
+    const out: DiffLine[] = [];
+    const maxLen = Math.max(m, n);
     for (let i = 0; i < maxLen; i += 1) {
-      if (i < a.length && i < b.length && a[i] === b[i]) {
-        out.push(makeEntry('equal', a[i], i + 1, i + 1));
+      if (i < m && i < n && a[i] === b[i]) {
+        out.push(makeLine('context', a[i], i + 1, i + 1));
       } else {
-        if (i < a.length) out.push(makeEntry('remove', a[i], i + 1, undefined));
-        if (i < b.length) out.push(makeEntry('add', b[i], undefined, i + 1));
+        if (i < m) out.push(makeLine('remove', a[i], i + 1, undefined));
+        if (i < n) out.push(makeLine('add', b[i], undefined, i + 1));
       }
     }
     return out;
   }
 
-  const m = a.length;
-  const n = b.length;
-  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
   for (let i = m - 1; i >= 0; i -= 1) {
     for (let j = n - 1; j >= 0; j -= 1) {
       dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
     }
   }
 
-  const result: LineDiffEntry[] = [];
+  const diff: DiffLine[] = [];
   let i = 0;
   let j = 0;
   while (i < m && j < n) {
     if (a[i] === b[j]) {
-      result.push(makeEntry('equal', a[i], i + 1, j + 1));
+      diff.push(makeLine('context', a[i], i + 1, j + 1));
       i += 1;
       j += 1;
     } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      result.push(makeEntry('remove', a[i], i + 1, undefined));
+      diff.push(makeLine('remove', a[i], i + 1, undefined));
       i += 1;
     } else {
-      result.push(makeEntry('add', b[j], undefined, j + 1));
+      diff.push(makeLine('add', b[j], undefined, j + 1));
       j += 1;
     }
   }
   while (i < m) {
-    result.push(makeEntry('remove', a[i], i + 1, undefined));
+    diff.push(makeLine('remove', a[i], i + 1, undefined));
     i += 1;
   }
   while (j < n) {
-    result.push(makeEntry('add', b[j], undefined, j + 1));
+    diff.push(makeLine('add', b[j], undefined, j + 1));
     j += 1;
   }
-  return result;
+  return diff;
 }
 
-export function summarizeDiff(entries: LineDiffEntry[]): DiffSummary {
-  let added = 0;
-  let removed = 0;
+export function summarizeDiff(lines: ReadonlyArray<DiffLine>): {
+  additions: number;
+  deletions: number;
+  hasChanges: boolean;
+  added: number;
+  removed: number;
+  unchanged: number;
+} {
+  let additions = 0;
+  let deletions = 0;
   let unchanged = 0;
-  for (const e of entries) {
-    if (e.type === 'add') added += 1;
-    else if (e.type === 'remove') removed += 1;
+  for (const line of lines) {
+    if (line.kind === 'add') additions += 1;
+    else if (line.kind === 'remove') deletions += 1;
     else unchanged += 1;
   }
   return {
-    added,
-    removed,
-    additions: added,
-    deletions: removed,
+    additions,
+    deletions,
+    hasChanges: additions > 0 || deletions > 0,
+    added: additions,
+    removed: deletions,
     unchanged,
-    hasChanges: added > 0 || removed > 0,
   };
 }
