@@ -57,7 +57,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node 24 (matches CI runtime)
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
