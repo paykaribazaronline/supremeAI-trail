@@ -1,0 +1,36 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`LiveScreenBackdrop split-পূর্ব DOM parity > সব theme, scheme, scrim ও chat-state-এ একই markup রাখে 1`] = `
+{
+  "agent-orbit/dark": "0ef60e540687804572d1b6daafa3e42aa97a7d05e05148087e976f65e0c33ae2",
+  "agent-orbit/light": "c7960cd2676ee5e9be0e2d53a755c83b57b15c13ab8d1119ac7df37c71e57c1c",
+  "alpine-dunes/dark": "eaf06c210808c3fe8064e69ef1bcadaf2a460c7f28fb71e5f1c18d7f5114862c",
+  "alpine-dunes/light": "e251779f2c7abbdd887e060ba1b0230301176ce092b4cf2de96101cb4f9cdb9d",
+  "amber-canyon/dark": "46cd8ebf116a1080c0d9b6f4ba62c60676f93c77b032176392adff07ff2cf2a5",
+  "amber-canyon/light": "3ae767632aadea0b0cf022198ccb828521e826841bddc943333857fe11aca4b2",
+  "aurora-borealis/dark": "6bbb74872e6fc9377d8a7c8beac096cf798ade522a07aa6f24a7ede20f041b32",
+  "aurora-borealis/light": "0ff50b095bdf5eaea36fe919d0c8c6151932d5ab991a0d164a9e2eb78049a00b",
+  "celestial-lake/dark": "9b70f06f30453a7c2afe92452d1d930adc36d4c7b5153ad22add4c3ec04d60e8",
+  "celestial-lake/light": "11baf79d7c6b9553fa1e958c7d272915ac21c206b4a205d7d7fba4168751ddf0",
+  "cyber-studio/dark": "935c3fd49be0c033adaca409659eef313eb121abcc8dce2af28164430be7469e",
+  "cyber-studio/light": "336b6fef666ec3bb24dc3084de880fda22d1c570ff2c8085ec5b57387bfe1195",
+  "cyberpunk/dark": "a67c9ef3a8c0862fc40bec23df128b06c801be26cb3f8c6385f1fd248d46a7cc",
+  "cyberpunk/light": "c63a65536f4e633a29b96d2f7dcd1a849fec1711592a378adfedaaa7a1619826",
+  "emerald-highlands/dark": "3a58cbad41dc66151346d2a15a360263ed5a02463443c3b00cc273ff855350c8",
+  "emerald-highlands/light": "e392f6bbb7903623a808788635662ffccfc4fa7291b8f5e0f168401e8adfc88f",
+  "midnight-peaks/dark": "d2d354fdf77bd78b5dd5de0751b0ad247894200feb11c123d5cd1e2b3765ecc6",
+  "midnight-peaks/light": "1d3fa797004a7fe7e93c9b5fc134f062266df004f8bcc1963ab591c7e3b5be56",
+  "misty-fjords/dark": "3f61c06ade401318f422bb3d3395c4da79e88e5cb0372fc09eb5d1658d310de7",
+  "misty-fjords/light": "06e5a45c9f1427f2e43594741dcb608720646280be9dd85e4736b1574e0297df",
+  "nebula/dark": "09c89127295ae5084cdc107bd39addd1ced4b4774f93231685afd7b8da0499e7",
+  "nebula/light": "9264b4ecae905528f191f4db7717d5033d48482c139659b3c3d9b84738f73ade",
+  "neural-core/dark": "c2c4ecb3fb44cda835c8a3dd7fd5c70e8cc0204a877a52002e7f94653d7abf99",
+  "neural-core/light": "c470ac3abf682a6ebdd37e9ff2b3ad16c020b98ded003f0c6c4f0e68801cf04a",
+  "oceanic-horizon/dark": "1f4365e771ca0cdae06cdcb6d3d7b65db7f93b3ce4a0705cf73e50ebe92fd3bb",
+  "oceanic-horizon/light": "97674a1dee8cc6daf73e9c02e13c770346757b621799266367359ea56fd9a8fa",
+  "sahara-sun/dark": "947a416cc63dc09c82127fb0997f949e4d03a73101c7d902e6d0a0412f5116e6",
+  "sahara-sun/light": "6c283a0b7b7baa6de0432004ce64f78e544bedc4f669821370c8405062f07e27",
+  "solar-meadow/dark": "361512f9e092bb05021db3b53758dcb432f05613cb7059328ced4def47663155",
+  "solar-meadow/light": "c8a105538675dee3fbd536d7cd4e33b87222b88a2a1538cc2699c79f2563e9e1",
+}
+`;

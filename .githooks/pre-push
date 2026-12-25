@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# SupremeAI Public Repo pre-push hook (#346 Pre-Push DX: P0.1, P0.4, P1.2)
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+# বাংলা মন্তব্য: supremeai-public থেকে কোনো এজেন্ট যেন সরাসরি private/monorepo (supremeai) রিমোটে push না করে।
+REMOTE_NAME="${1:-}"
+REMOTE_URL="${2:-}"
+if printf '%s %s' "$REMOTE_NAME" "$REMOTE_URL" | grep -qiE 'Supremeai-bd/supremeai(\.git)?([[:space:]]|$)'; then
+    echo "BLOCKED: Direct push from 'supremeai-public' to 'supremeai' is forbidden." >&2
+    echo "Use: python ops/ci/create_cross_repo_patch.py --target private --slug <slug>" >&2
+    exit 1
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$REPO_ROOT"
+
+# বাংলা মন্তব্য: ১) ফিচার ব্রাঞ্চেও দুর্ঘটনাবশত force-push (non-fast-forward) আটকানো (explicit ALLOW_FORCE_PUSH=1 ছাড়া),
+# এবং ২) origin/main..HEAD == 0 হলে (reset-পরবর্তী খালি/উল্টো পুশ) fail-closed ব্লক।
+ZERO_SHA="0000000000000000000000000000000000000000"
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "${local_ref:-}" ] && continue
+    [ "$local_sha" = "$ZERO_SHA" ] && continue
+
+    if [ "$remote_sha" != "$ZERO_SHA" ] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+            if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+                echo "BLOCKED: Non-fast-forward (force) push to protected branch '$remote_ref' is forbidden." >&2
+                exit 1
+            fi
+            if [ "${ALLOW_FORCE_PUSH:-0}" != "1" ]; then
+                echo "BLOCKED: Non-fast-forward (force) push to '$remote_ref' is blocked to prevent overwriting/reverting work." >&2
+                echo "Use 'gh pr update-branch' to sync with main, or pass ALLOW_FORCE_PUSH=1 if a deliberate rebase push is required." >&2
+                exit 1
+            fi
+        fi
+    fi
+
+    if [ "$remote_ref" != "refs/heads/main" ] && [ "$remote_ref" != "refs/heads/master" ]; then
+        if git rev-parse --verify origin/main >/dev/null 2>&1; then
+            AHEAD_COUNT="$(git rev-list --count "origin/main..$local_sha" 2>/dev/null || echo 1)"
+            if [ "$AHEAD_COUNT" = "0" ]; then
+                echo "BLOCKED: '$local_ref' has 0 commits ahead of origin/main (did you run git reset?)." >&2
+                echo "Refusing empty/reverted push." >&2
+                exit 1
+            fi
+        fi
+    fi
+done
+
+# P0.4 (#346): Opt-in auto-rebase onto origin/main (default OFF so shared agent branches are never rewritten unexpectedly).
+if [ "${SUPREMEAI_AUTOREBASE:-0}" = "1" ]; then
+    echo "[pre-push] SUPREMEAI_AUTOREBASE=1: fetching and rebasing onto origin/main..."
+    git fetch origin main
+    if ! git rebase --autostash origin/main; then
+        git rebase --abort >/dev/null 2>&1 || true
+        echo "BLOCKED: Rebase onto origin/main failed with conflicts; aborted cleanly (fail-closed)." >&2
+        exit 1
+    fi
+fi
+
+# বাংলা মন্তব্য: git push চলাকালে hook-এর env-এ GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE
+# সেট থাকে। নিচের gate-টেস্টগুলো tmp ডিরেক্টরিতে নিজস্ব git repo বানায় — GIT_DIR
+# লিক থাকলে সেগুলো আসল রিপোর gitdir-এ অপারেট করে HEAD/index নষ্ট করে দেয়
+# (test_generated_pr_autofix pollution)। Gate-গুলো cwd থেকে repo খুঁজে নেয়, তাই
+# env পরিষ্কার করা নিরাপদ।
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+# P0.1 (#346): Changed-file fast gates against origin/main
+CHANGED_FILES="$(git diff --name-only origin/main...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD 2>/dev/null || true)"
+
+if command -v node >/dev/null 2>&1; then
+    node scripts/smart-pr-guard.mjs
+else
+    echo "WARN: node not found; skipping smart-pr-guard.mjs" >&2
+fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -qE '^functions/.*\.[jt]sx?$'; then
+    if command -v npm >/dev/null 2>&1; then
+        echo "[pre-push] Edge TypeScript files changed; running fast edge typecheck..."
+        npm run typecheck:edge
+    fi
+fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -qE '\.test\.[jt]sx?$'; then
+    if command -v node >/dev/null 2>&1; then
+        node ops/ci/check-test-hardcoded-dates.mjs
+    fi
+fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -qE '^ops/ci/.*\.py$'; then
+    if command -v python3 >/dev/null 2>&1; then
+        echo "[pre-push] Python CI scripts changed; running ops/ci unit tests..."
+        python3 -m unittest discover -s ops/ci -p 'test_*.py'
+    fi
+fi
